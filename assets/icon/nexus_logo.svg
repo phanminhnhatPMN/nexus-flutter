@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bgB" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#242731"/>
+      <stop offset="48%" stop-color="#14161D"/>
+      <stop offset="100%" stop-color="#090A0E"/>
+    </linearGradient>
+    <linearGradient id="sheenB" x1="0%" y1="0%" x2="80%" y2="80%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="42%" stop-color="#FFFFFF" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="metalBar1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#B9C0CC"/>
+    </linearGradient>
+    <linearGradient id="metalBar2" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#8B93A1"/>
+      <stop offset="100%" stop-color="#F4F6FA"/>
+    </linearGradient>
+    <radialGradient id="greenPulse" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#30D158" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#30D158" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1024" height="1024" rx="236" fill="url(#bgB)"/>
+  <rect x="0" y="0" width="1024" height="1024" rx="236" fill="url(#sheenB)"/>
+  <rect x="4" y="4" width="1016" height="1016" rx="232" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="8"/>
+
+  <g transform="scale(3.6571428)">
+    <circle cx="140" cy="140" r="84" fill="none" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1.5"/>
+    <path d="M 76 184 L 116 86 C 120 77, 130 76, 136 83 L 160 114 L 142 156 L 122 130 L 100 184 C 95 196, 71 196, 76 184 Z"
+          fill="url(#metalBar2)"/>
+    <path d="M 204 96 L 164 194 C 160 203, 150 204, 144 197 L 120 166 L 138 124 L 158 150 L 180 96 C 185 84, 209 84, 204 96 Z"
+          fill="url(#metalBar1)"/>
+    <circle cx="206" cy="76" r="24" fill="url(#greenPulse)"/>
+    <circle cx="206" cy="76" r="10.5" fill="#30D158"/>
+    <circle cx="206" cy="76" r="5" fill="#A7F3D0"/>
+  </g>
+</svg>
