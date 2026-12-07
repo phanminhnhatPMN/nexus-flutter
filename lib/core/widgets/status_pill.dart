@@ -20,18 +20,37 @@ class StatusPill extends StatelessWidget {
   final Color backgroundColor;
   final bool showDot;
 
+  factory StatusPill.forOrderStatus(String status) {
+    final normalized = status.trim();
+    if (normalized == 'Pending') {
+      return const StatusPill(
+        label: 'Pending Deposit',
+        textColor: NexusColors.warningText,
+        backgroundColor: NexusColors.warningBg,
+        showDot: true,
+      );
+    }
+    return StatusPill.forStatus(normalized);
+  }
+
   factory StatusPill.forStatus(String status) {
     final normalized = status.trim();
     return switch (normalized) {
       'Connected' ||
       'Active' ||
-      'ACTIVE' ||
       'Paid' ||
       'Approved' ||
+      'Confirmed' ||
       'Collected' ||
       'Held' =>
         StatusPill(
           label: normalized,
+          textColor: NexusColors.successText,
+          backgroundColor: NexusColors.successBg,
+          showDot: true,
+        ),
+      'ACTIVE' => const StatusPill(
+          label: 'Active',
           textColor: NexusColors.successText,
           backgroundColor: NexusColors.successBg,
           showDot: true,
@@ -44,6 +63,49 @@ class StatusPill extends StatelessWidget {
           label: normalized,
           textColor: NexusColors.warningText,
           backgroundColor: NexusColors.warningBg,
+          showDot: true,
+        ),
+      'NeedsReconciliation' => const StatusPill(
+          label: 'Needs Review',
+          textColor: NexusColors.warningText,
+          backgroundColor: NexusColors.warningBg,
+          showDot: true,
+        ),
+      'PendingInitialBilling' ||
+      'PendingFinalBilling' ||
+      'PendingBilling' =>
+        StatusPill(
+          label: switch (normalized) {
+            'PendingInitialBilling' => 'Deposit Review',
+            'PendingFinalBilling' => 'Final Payment',
+            _ => 'Awaiting Billing',
+          },
+          textColor: NexusColors.warningText,
+          backgroundColor: NexusColors.warningBg,
+          showDot: true,
+        ),
+      'SurveyPending' => const StatusPill(
+          label: 'Ready for Survey',
+          textColor: NexusColors.infoText,
+          backgroundColor: NexusColors.infoBg,
+          showDot: true,
+        ),
+      'SurveySubmitted' => const StatusPill(
+          label: 'Survey Review',
+          textColor: NexusColors.infoText,
+          backgroundColor: NexusColors.infoBg,
+          showDot: true,
+        ),
+      'ReadyForInstallation' => const StatusPill(
+          label: 'Ready to Install',
+          textColor: NexusColors.neutralPurpleText,
+          backgroundColor: NexusColors.neutralPurpleBg,
+          showDot: true,
+        ),
+      'InstallationSubmitted' => const StatusPill(
+          label: 'Install Review',
+          textColor: NexusColors.landlineText,
+          backgroundColor: NexusColors.landlineBg,
           showDot: true,
         ),
       'Feasible' ||
@@ -68,13 +130,20 @@ class StatusPill extends StatelessWidget {
       'Deactivated' ||
       'PermanentlyInactive' ||
       'Cancelled' ||
-      'Rejected' =>
+      'Rejected' ||
+      'RejectedForResurvey' ||
+      'RejectedForRework' ||
+      'Reversed' ||
+      'Overdue' =>
         StatusPill(
-          label: normalized == 'NotFeasible'
-              ? 'Not Feasible'
-              : normalized == 'PermanentlyInactive'
-                  ? 'Perm. Inactive'
-                  : normalized,
+          label: switch (normalized) {
+            'NotFeasible' => 'Not Feasible',
+            'PermanentlyInactive' => 'Perm. Inactive',
+            'RejectedForResurvey' => 'Re-Survey Needed',
+            'RejectedForRework' => 'Rework Needed',
+            'SUSPENDED' => 'Suspended',
+            _ => normalized,
+          },
           textColor: NexusColors.dangerText,
           backgroundColor: NexusColors.dangerBg,
           showDot: true,
@@ -93,6 +162,11 @@ class StatusPill extends StatelessWidget {
           textColor: NexusColors.neutralPurpleText,
           backgroundColor: NexusColors.neutralPurpleBg,
         ),
+      'NotBilled' => const StatusPill(
+          label: 'Not Billed',
+          textColor: NexusColors.neutralGrayText,
+          backgroundColor: NexusColors.neutralGrayBg,
+        ),
       _ => StatusPill(
           label: normalized,
           textColor: NexusColors.neutralGrayText,
@@ -104,24 +178,34 @@ class StatusPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
       decoration: BoxDecoration(
         color: backgroundColor,
         borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: textColor.withValues(alpha: 0.16),
+          width: 0.75,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (showDot) ...[
             Container(
-              width: 6,
-              height: 6,
+              width: 5.5,
+              height: 5.5,
               decoration: BoxDecoration(
                 color: textColor,
                 shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: textColor.withValues(alpha: 0.22),
+                    blurRadius: 3,
+                  ),
+                ],
               ),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 5.5),
           ],
           Flexible(
             child: Text(
@@ -131,6 +215,7 @@ class StatusPill extends StatelessWidget {
               style: NexusTextStyles.caption(color: textColor).copyWith(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
+                height: 1.15,
               ),
             ),
           ),
@@ -177,42 +262,47 @@ class CopyableCodeBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final shown = displayCode ?? rawCode;
-    return InkWell(
-      onTap: () {
-        Clipboard.setData(ClipboardData(text: rawCode));
-        showNexusToast(context, 'Copied $rawCode');
-      },
+    return Material(
+      color: NexusColors.inputFill,
       borderRadius: BorderRadius.circular(10),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: NexusColors.surfaceMuted,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: NexusColors.hairline),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (label != null) ...[
-              Text(
-                '$label ',
-                style: NexusTextStyles.caption(color: NexusColors.textTertiary),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.lightImpact();
+          Clipboard.setData(ClipboardData(text: rawCode));
+          showNexusToast(context, 'Copied $rawCode');
+        },
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: NexusColors.borderSubtle, width: 0.75),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (label != null) ...[
+                Text(
+                  '$label ',
+                  style: NexusTextStyles.caption(color: NexusColors.textTertiary),
+                ),
+              ],
+              Flexible(
+                child: Text(
+                  shown,
+                  overflow: TextOverflow.ellipsis,
+                  style: NexusTextStyles.monoCode(fontSize: 12.5),
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Icon(
+                CupertinoIcons.doc_on_doc,
+                size: 13,
+                color: NexusColors.textSecondary,
               ),
             ],
-            Flexible(
-              child: Text(
-                shown,
-                overflow: TextOverflow.ellipsis,
-                style: NexusTextStyles.monoCode(fontSize: 12.5),
-              ),
-            ),
-            const SizedBox(width: 6),
-            const Icon(
-              CupertinoIcons.doc_on_doc,
-              size: 13,
-              color: NexusColors.textSecondary,
-            ),
-          ],
+          ),
         ),
       ),
     );

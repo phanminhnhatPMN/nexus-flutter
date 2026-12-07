@@ -9,12 +9,18 @@ abstract final class NexusColors {
   static const Color surface = Color(0xFFFFFFFF);
   static const Color surfaceMuted = Color(0xFFEFEFF4);
   static const Color hairline = Color(0xFFE5E5EA);
+  static const Color borderSubtle = Color(0x14000000);
   static const Color shadowAmbient = Color(0x0A000000);
+  static const Color shadowContact = Color(0x0D000000);
+  static const Color segmentedTrack = Color(0x1E767680);
+  static const Color inputFill = Color(0xFFF5F5FA);
+  static const Color glassFillTop = Color(0xCCFFFFFF);
+  static const Color glassFillBottom = Color(0xA6FFFFFF);
 
   // Typography
   static const Color textPrimary = Color(0xFF1C1C1E);
   static const Color textSecondary = Color(0xFF636366);
-  static const Color textTertiary = Color(0xFF8E8E93);
+  static const Color textTertiary = Color(0xFF7C7C82);
 
   // Role accents
   static const Color publicAccent = Color(0xFF007AFF);
@@ -24,7 +30,11 @@ abstract final class NexusColors {
   static const Color retailAccent = Color(0xFFFF9500);
   static const Color retailAccentText = Color(0xFFC26D00);
   static const Color technicalAccent = Color(0xFF00A8C6);
+  static const Color techLeadAccent = Color(0xFF5856D6);
   static const Color billingAccent = Color(0xFFAF52DE);
+
+  static Color readableAccent(Color c) =>
+      c == retailAccent ? retailAccentText : c;
 
   // Service types
   static const Color broadbandText = Color(0xFF007AFF);
@@ -53,9 +63,9 @@ abstract final class NexusColors {
 abstract final class NexusTextStyles {
   static TextStyle largeTitle({Color color = NexusColors.textPrimary}) =>
       GoogleFonts.inter(
-        fontSize: 30,
+        fontSize: 28,
         fontWeight: FontWeight.w700,
-        letterSpacing: -0.7,
+        letterSpacing: -0.65,
         height: 1.15,
         color: color,
       );
@@ -84,6 +94,7 @@ abstract final class NexusTextStyles {
         fontWeight: FontWeight.w600,
         letterSpacing: -0.15,
         height: 1.3,
+        fontFeatures: const [FontFeature.tabularFigures()],
         color: color,
       );
 
@@ -100,6 +111,7 @@ abstract final class NexusTextStyles {
         fontSize: 14,
         fontWeight: FontWeight.w500,
         height: 1.35,
+        fontFeatures: const [FontFeature.tabularFigures()],
         color: color,
       );
 
@@ -108,14 +120,15 @@ abstract final class NexusTextStyles {
         fontSize: 12,
         fontWeight: FontWeight.w500,
         height: 1.35,
+        fontFeatures: const [FontFeature.tabularFigures()],
         color: color,
       );
 
   static TextStyle eyebrow({Color color = NexusColors.textTertiary}) =>
-      GoogleFonts.jetBrainsMono(
+      GoogleFonts.inter(
         fontSize: 11,
-        fontWeight: FontWeight.w600,
-        letterSpacing: 0.9,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 0.8,
         height: 1.2,
         color: color,
       );
@@ -140,9 +153,9 @@ abstract final class NexusTextStyles {
       GoogleFonts.jetBrainsMono(
         fontSize: fontSize,
         fontWeight: FontWeight.w700,
-        letterSpacing: -0.8,
+        letterSpacing: -0.6,
         fontFeatures: const [FontFeature.tabularFigures()],
-        height: 1.1,
+        height: 1.05,
         color: color,
       );
 }
@@ -172,6 +185,9 @@ ThemeData buildNexusLightTheme() {
     useMaterial3: true,
     brightness: Brightness.light,
     scaffoldBackgroundColor: NexusColors.canvas,
+    splashFactory: NoSplash.splashFactory,
+    highlightColor: const Color(0x0D000000),
+    splashColor: Colors.transparent,
     colorScheme: const ColorScheme.light(
       primary: NexusColors.publicAccent,
       onPrimary: Colors.white,
@@ -196,32 +212,59 @@ ThemeData buildNexusLightTheme() {
       elevation: 0,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(22),
-        side: const BorderSide(color: NexusColors.hairline),
+        borderRadius: BorderRadius.circular(24),
+        side: const BorderSide(color: NexusColors.borderSubtle, width: 0.75),
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: NexusColors.surfaceMuted,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      fillColor: NexusColors.inputFill,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
       hintStyle: NexusTextStyles.body(color: NexusColors.textTertiary),
       labelStyle: NexusTextStyles.caption(color: NexusColors.textSecondary),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: BorderSide.none,
+        borderSide: const BorderSide(color: NexusColors.borderSubtle, width: 0.8),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: BorderSide.none,
+        borderSide: const BorderSide(color: NexusColors.borderSubtle, width: 0.8),
+      ),
+      disabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: Color(0x0A000000), width: 0.8),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: NexusColors.publicAccent, width: 1.5),
+        borderSide: const BorderSide(color: NexusColors.publicAccent, width: 1.6),
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
         borderSide: const BorderSide(color: NexusColors.dangerText, width: 1.2),
       ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: NexusColors.dangerText, width: 1.5),
+      ),
+    ),
+    chipTheme: ChipThemeData(
+      shape: const StadiumBorder(),
+      showCheckmark: false,
+      backgroundColor: NexusColors.surface,
+      selectedColor: NexusColors.publicAccent.withValues(alpha: 0.13),
+      side: WidgetStateBorderSide.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) {
+          return BorderSide(
+            color: NexusColors.publicAccent.withValues(alpha: 0.45),
+            width: 1.2,
+          );
+        }
+        return const BorderSide(color: NexusColors.borderSubtle, width: 0.8);
+      }),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      labelStyle: NexusTextStyles.caption(color: NexusColors.textPrimary),
+      secondaryLabelStyle:
+          NexusTextStyles.caption(color: NexusColors.publicAccent),
     ),
     appBarTheme: AppBarTheme(
       backgroundColor: NexusColors.canvas,

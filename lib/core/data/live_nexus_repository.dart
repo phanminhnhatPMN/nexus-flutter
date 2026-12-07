@@ -1,0 +1,1046 @@
+import 'dart:typed_data';
+
+import 'package:app_nexus_service/core/data/nexus_models.dart';
+import 'package:app_nexus_service/core/data/nexus_repository.dart';
+import 'package:app_nexus_service/core/network/nexus_api_client.dart';
+
+/// Live HTTP implementation of [NexusRepository] backed by ASP.NET Core Minimal API.
+class LiveNexusRepository implements NexusRepository {
+  LiveNexusRepository({NexusApiClient? client})
+      : client = client ?? NexusApiClient();
+
+  final NexusApiClient client;
+
+  Map<String, dynamic> _asMap(dynamic data) {
+    if (data is Map<String, dynamic>) return data;
+    if (data is Map) return Map<String, dynamic>.from(data);
+    return const <String, dynamic>{};
+  }
+
+  List<Map<String, dynamic>> _asList(dynamic data) {
+    if (data is! List) return const <Map<String, dynamic>>[];
+    return data.map(_asMap).toList();
+  }
+
+  String _seg(String value) => Uri.encodeComponent(value.trim());
+
+  // --- Auth & Session ---
+
+  @override
+  Future<SessionState> fetchSession() async {
+    final map = await client.fetchSession();
+    return SessionState.fromJson(map);
+  }
+
+  @override
+  Future<SessionState> login(String username, String password) async {
+    await client.postJson(
+      '/login',
+      data: {
+        'username': username.trim(),
+        'password': password,
+      },
+    );
+    client.clearCsrfToken();
+    final session = await fetchSession();
+    if (!session.isAuthenticated) {
+      throw const NexusApiException(
+        401,
+        'Sign-in succeeded on server, but the session cookie was not persisted. Check HTTP cookie settings.',
+      );
+    }
+    return session;
+  }
+
+  @override
+  Future<SessionState> registerCustomer({
+    required String name,
+    required String phone,
+    required String address,
+    required String cityCode,
+    required String username,
+    required String password,
+    String? email,
+    String? contactPerson,
+    String? taxId,
+    String? customerType,
+  }) async {
+    await client.postJson(
+      '/register',
+      data: {
+        'name': name.trim(),
+        'phone': phone.trim(),
+        'address': address.trim(),
+        'cityCode': cityCode.trim(),
+        'username': username.trim(),
+        'password': password,
+        if (email != null && email.trim().isNotEmpty) 'email': email.trim(),
+        if (contactPerson != null && contactPerson.trim().isNotEmpty)
+          'contactPerson': contactPerson.trim(),
+        if (taxId != null && taxId.trim().isNotEmpty) 'taxId': taxId.trim(),
+        if (customerType != null && customerType.trim().isNotEmpty)
+          'customerType': customerType.trim(),
+      },
+    );
+    client.clearCsrfToken();
+    final session = await fetchSession();
+    if (!session.isAuthenticated) {
+      throw const NexusApiException(
+        401,
+        'Sign-in succeeded on server, but the session cookie was not persisted. Check HTTP cookie settings.',
+      );
+    }
+    return session;
+  }
+
+  @override
+  Future<SessionState> logout() async {
+    try {
+      await client.postJson('/logout');
+    } on NexusApiException catch (e) {
+      if (e.statusCode != 401) rethrow;
+    } finally {
+      await client.cookieJar.deleteAll();
+      client.clearCsrfToken();
+    }
+    return SessionState.anonymous;
+  }
+
+  // --- Public (Zero-PII) ---
+
+  @override
+  Future<List<ServicePlanModel>> listPublicPlans() async {
+    final raw = await client.getJson('/public/plans');
+    return _asList(raw).map(NexusJsonMappers.servicePlanFromJson).toList();
+  }
+
+  @override
+  Future<List<CityModel>> listPublicCities() async {
+    final raw = await client.getJson('/public/cities');
+    return _asList(raw).map(NexusJsonMappers.cityFromJson).toList();
+  }
+
+  @override
+  Future<List<PublicEquipmentModel>> listPublicEquipment() async {
+    final raw = await client.getJson('/public/equipment');
+    return _asList(raw).map(PublicEquipmentModel.fromJson).toList();
+  }
+
+  @override
+  Future<PublicTrackResult> trackOrder(String code) async {
+    final raw = await client.getJson('/public/track/order/${_seg(code)}');
+    return PublicTrackResult.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<PublicTrackResult> trackAccount(String accountId) async {
+    final raw =
+        await client.getJson('/public/track/account/${_seg(accountId)}');
+    return PublicTrackResult.fromJson(_asMap(raw));
+  }
+
+  // --- Authenticated Catalog ---
+
+  @override
+  Future<List<CityModel>> listCities() async {
+    final raw = await client.getJson('/cities');
+    return _asList(raw).map(NexusJsonMappers.cityFromJson).toList();
+  }
+
+  @override
+  Future<List<ServicePlanModel>> listPlans() async {
+    final raw = await client.getJson('/plans');
+    return _asList(raw).map(NexusJsonMappers.servicePlanFromJson).toList();
+  }
+
+  @override
+  Future<List<EquipmentModel>> listEquipmentStock() async {
+    final raw = await client.getJson('/technical/equipment');
+    return _asList(raw).map(NexusJsonMappers.equipmentFromJson).toList();
+  }
+
+  @override
+  Future<List<EquipmentDemandModel>> listEquipmentDemand() async {
+    final raw = await client.getJson('/admin/equipment-demand');
+    return _asList(raw).map(EquipmentDemandModel.fromJson).toList();
+  }
+
+  // --- Customer Portal ---
+
+  @override
+  Future<CustomerProfileModel> getCustomerProfile() async {
+    final raw = await client.getJson('/customer/profile');
+    return CustomerProfileModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<CustomerProfileModel> updateCustomerProfile({
+    required String name,
+    required String phone,
+    required String address,
+    required String cityCode,
+    String? email,
+    String? contactPerson,
+    String? taxId,
+    String? customerType,
+  }) async {
+    final raw = await client.putJson(
+      '/customer/profile',
+      data: {
+        'name': name.trim(),
+        'phone': phone.trim(),
+        'address': address.trim(),
+        'cityCode': cityCode.trim(),
+        'email': (email != null && email.trim().isNotEmpty) ? email.trim() : null,
+        'contactPerson':
+            (contactPerson != null && contactPerson.trim().isNotEmpty)
+                ? contactPerson.trim()
+                : null,
+        'taxId': (taxId != null && taxId.trim().isNotEmpty) ? taxId.trim() : null,
+        if (customerType != null && customerType.trim().isNotEmpty)
+          'customerType': customerType.trim(),
+      },
+    );
+    return CustomerProfileModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<List<ServiceRequestModel>> listCustomerRequests() async {
+    final raw = await client.getJson('/customer/requests');
+    return _asList(raw).map(NexusJsonMappers.serviceRequestFromJson).toList();
+  }
+
+  @override
+  Future<ServiceRequestModel> createCustomerRequest({
+    required int planId,
+    required bool hasNexusLandline,
+    int connectionCount = 1,
+    String? address,
+    String? cityCode,
+    int? requestedProductId,
+  }) async {
+    final raw = await client.postJson(
+      '/customer/requests',
+      data: {
+        'planId': planId,
+        'hasNexusLandline': hasNexusLandline,
+        'connectionCount': connectionCount,
+        if (address != null && address.trim().isNotEmpty)
+          'address': address.trim(),
+        if (cityCode != null && cityCode.trim().isNotEmpty)
+          'cityCode': cityCode.trim(),
+        'requestedProductId': ?requestedProductId,
+      },
+    );
+    return NexusJsonMappers.serviceRequestFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<List<OrderModel>> listCustomerOrders() async {
+    final raw = await client.getJson('/customer/orders');
+    return _asList(raw).map(NexusJsonMappers.orderFromJson).toList();
+  }
+
+  @override
+  Future<OrderDetailModel> getCustomerOrderDetail(String code) async {
+    final raw = await client.getJson('/customer/orders/${_seg(code)}');
+    return OrderDetailModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderWorkflowModel> getCustomerOrderWorkflow(String code) async {
+    final raw = await client.getJson('/customer/orders/${_seg(code)}/workflow');
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderFeedbackItem> submitCustomerOrderFeedback(
+    String code, {
+    required int rating,
+    required String comment,
+  }) async {
+    final raw = await client.postJson(
+      '/customer/orders/${_seg(code)}/feedback',
+      data: {
+        'rating': rating,
+        'comment': comment.trim(),
+      },
+    );
+    return OrderFeedbackItem.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<List<ConnectionModel>> listCustomerConnections() async {
+    final raw = await client.getJson('/customer/connections');
+    return _asList(raw).map(NexusJsonMappers.connectionFromJson).toList();
+  }
+
+  @override
+  Future<List<BillingAccountModel>> listCustomerBilling() async {
+    final billingFuture = client.getJson('/customer/billing');
+    final depositsFuture = listCustomerDeposits().catchError(
+      (_) => const <DepositLedgerModel>[],
+    );
+    final results = await Future.wait<dynamic>([billingFuture, depositsFuture]);
+    final accounts = _asList(results[0])
+        .map(NexusJsonMappers.billingAccountFromJson)
+        .toList();
+    final deposits = results[1] as List<DepositLedgerModel>;
+    return _enrichBillingWithDeposits(accounts, deposits);
+  }
+
+  List<BillingAccountModel> _enrichBillingWithDeposits(
+    List<BillingAccountModel> accounts,
+    List<DepositLedgerModel> deposits,
+  ) {
+    if (deposits.isEmpty) return accounts;
+    final byOrder = {for (final d in deposits) d.orderCode: d};
+    return accounts.map((acc) {
+      final dep = byOrder[acc.orderCode];
+      if (dep == null) return acc;
+      return acc.copyWith(depositHeld: dep.balanceHeld);
+    }).toList();
+  }
+
+  @override
+  Future<BillingAccountModel> payCustomerInvoice(
+    String accountId, {
+    int? invoiceId,
+    double? amount,
+    String? note,
+    String? operationId,
+  }) async {
+    final raw = await client.postJson(
+      '/customer/billing/${_seg(accountId)}/payments',
+      data: {
+        'invoiceId': ?invoiceId,
+        'amount': ?amount,
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        'operationId': operationId ?? generateOperationId('CUSTPAY'),
+      },
+    );
+    return NexusJsonMappers.billingAccountFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<List<DepositLedgerModel>> listCustomerDeposits() async {
+    final raw = await client.getJson('/customer/deposits');
+    return _asList(raw).map(NexusJsonMappers.depositFromJson).toList();
+  }
+
+  @override
+  Future<List<PlanChangeRequestModel>> listCustomerPlanChanges() async {
+    final raw = await client.getJson('/customer/plan-changes');
+    return _asList(raw).map(NexusJsonMappers.planChangeFromJson).toList();
+  }
+
+  @override
+  Future<PlanChangeRequestModel> submitCustomerPlanChange({
+    required int connectionId,
+    required int targetPlanId,
+    String? note,
+  }) async {
+    final raw = await client.postJson(
+      '/customer/plan-changes',
+      data: {
+        'connectionId': connectionId,
+        'targetPlanId': targetPlanId,
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+      },
+    );
+    return NexusJsonMappers.planChangeFromJson(_asMap(raw));
+  }
+
+  // --- 8-Step TechLead Order Workflow ---
+
+  @override
+  Future<OrderWorkflowModel> getOrderWorkflow(String code) async {
+    final raw = await client.getJson('/orders/${_seg(code)}/workflow');
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<List<OrderWorkflowModel>> listBillingConfirmations({
+    String? stage,
+    String? query,
+  }) async {
+    final raw = await client.getJson(
+      '/billing/workflow-confirmations',
+      queryParameters: {
+        'stage': stage,
+        'q': query,
+      },
+    );
+    return _asList(raw).map(OrderWorkflowModel.fromJson).toList();
+  }
+
+  @override
+  Future<List<OrderWorkflowModel>> listTechnicalWorkflowQueue({
+    String? stage,
+    String? query,
+  }) async {
+    final raw = await client.getJson(
+      '/technical/workflow-queue',
+      queryParameters: {
+        'stage': stage,
+        'q': query,
+      },
+    );
+    return _asList(raw).map(OrderWorkflowModel.fromJson).toList();
+  }
+
+  @override
+  Future<List<OrderWorkflowModel>> listTechLeadWorkflowQueue({
+    String? stage,
+    String? query,
+  }) async {
+    final raw = await client.getJson(
+      '/tech-lead/workflow-queue',
+      queryParameters: {
+        'stage': stage,
+        'q': query,
+      },
+    );
+    return _asList(raw).map(OrderWorkflowModel.fromJson).toList();
+  }
+
+  @override
+  Future<OrderWorkflowModel> submitInitialPayment(
+    String code, {
+    required double amount,
+    required String method,
+    required String reference,
+    String? note,
+    String? operationId,
+  }) async {
+    final raw = await client.postJson(
+      '/orders/${_seg(code)}/initial-payment',
+      data: {
+        'amount': amount,
+        'operationId': operationId ?? generateOperationId('DEP'),
+        'method': method,
+        'reference': reference.trim(),
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+      },
+    );
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderWorkflowModel> confirmInitialPayment(
+    String code, {
+    String? note,
+  }) async {
+    final raw = await client.postJson(
+      '/orders/${_seg(code)}/initial-payment/confirm',
+      data: (note != null && note.trim().isNotEmpty)
+          ? {'note': note.trim()}
+          : null,
+    );
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderWorkflowModel> rejectInitialPayment(
+    String code, {
+    required String reason,
+  }) async {
+    final raw = await client.postJson(
+      '/orders/${_seg(code)}/initial-payment/reject',
+      data: {'reason': reason.trim()},
+    );
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderWorkflowModel> submitSurveyReport(
+    String code, {
+    double? distanceMeters,
+    required bool distanceOk,
+    required bool serverAvailable,
+    bool? landlineFeasible,
+    int? recommendedProductId,
+    double proposedEquipmentFee = 0,
+    double proposedInstallationFee = 0,
+    String? siteNotes,
+    List<SurveyMaterialDraft> materials = const [],
+    Uint8List? attachmentBytes,
+    String? attachmentFileName,
+    String? attachmentContentType,
+  }) async {
+    final raw = await client.postPayloadWithOptionalFile(
+      '/orders/${_seg(code)}/survey-report',
+      payload: {
+        'distanceMeters': ?distanceMeters,
+        'distanceOk': distanceOk,
+        'serverAvailable': serverAvailable,
+        'landlineFeasible': ?landlineFeasible,
+        'recommendedProductId': ?recommendedProductId,
+        'proposedEquipmentFee': proposedEquipmentFee,
+        'proposedInstallationFee': proposedInstallationFee,
+        if (siteNotes != null && siteNotes.trim().isNotEmpty)
+          'siteNotes': siteNotes.trim(),
+        if (materials.isNotEmpty)
+          'materials': materials.map((m) => m.toJson()).toList(),
+      },
+      fileBytes: attachmentBytes,
+      fileName: attachmentFileName,
+      contentType: attachmentContentType,
+    );
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderWorkflowModel> reviewSurveyReport(
+    String code, {
+    required String decision,
+    double approvedEquipmentFee = 0,
+    double approvedInstallationFee = 0,
+    String? reviewNote,
+    List<ReviewSurveyMaterialOverride> materials = const [],
+  }) async {
+    final raw = await client.postJson(
+      '/orders/${_seg(code)}/survey-report/review',
+      data: {
+        'decision': decision,
+        'approvedEquipmentFee': approvedEquipmentFee,
+        'approvedInstallationFee': approvedInstallationFee,
+        if (reviewNote != null && reviewNote.trim().isNotEmpty)
+          'reviewNote': reviewNote.trim(),
+        if (materials.isNotEmpty)
+          'materials': materials.map((m) => m.toJson()).toList(),
+      },
+    );
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderWorkflowModel> submitFinalPayment(
+    String code, {
+    required double amount,
+    required String method,
+    required String reference,
+    String? note,
+    String? operationId,
+  }) async {
+    final raw = await client.postJson(
+      '/orders/${_seg(code)}/final-payment',
+      data: {
+        'amount': amount,
+        'operationId': operationId ?? generateOperationId('ADJ'),
+        'method': method,
+        'reference': reference.trim(),
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+      },
+    );
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderWorkflowModel> confirmFinalPayment(
+    String code, {
+    String? note,
+  }) async {
+    final raw = await client.postJson(
+      '/orders/${_seg(code)}/final-payment/confirm',
+      data: (note != null && note.trim().isNotEmpty)
+          ? {'note': note.trim()}
+          : null,
+    );
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderWorkflowModel> rejectFinalPayment(
+    String code, {
+    required String reason,
+  }) async {
+    final raw = await client.postJson(
+      '/orders/${_seg(code)}/final-payment/reject',
+      data: {'reason': reason.trim()},
+    );
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderWorkflowModel> refundFinalPayment(
+    String code, {
+    required double amount,
+    required String method,
+    required String reference,
+    required String note,
+    String? operationId,
+  }) async {
+    final raw = await client.postJson(
+      '/orders/${_seg(code)}/final-payment/refund',
+      data: {
+        'amount': amount,
+        'operationId': operationId ?? generateOperationId('RF2'),
+        'method': method,
+        'reference': reference.trim(),
+        'note': note.trim(),
+      },
+    );
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderWorkflowModel> submitInstallationReport(
+    String code, {
+    int? assignedProductId,
+    String? serialNumber,
+    int? equipmentQuantity,
+    String? portOrLineCode,
+    required bool signalTestPassed,
+    int? measuredSpeedKbps,
+    String? signalNote,
+    required String customerRepresentative,
+    required bool customerAccepted,
+    String? handoverNote,
+    List<InstallationMaterialDraft> materials = const [],
+    Uint8List? attachmentBytes,
+    String? attachmentFileName,
+    String? attachmentContentType,
+  }) async {
+    final raw = await client.postPayloadWithOptionalFile(
+      '/orders/${_seg(code)}/installation-report',
+      payload: {
+        'assignedProductId': ?assignedProductId,
+        if (serialNumber != null && serialNumber.trim().isNotEmpty)
+          'serialNumber': serialNumber.trim(),
+        'equipmentQuantity': ?equipmentQuantity,
+        if (portOrLineCode != null && portOrLineCode.trim().isNotEmpty)
+          'portOrLineCode': portOrLineCode.trim(),
+        'signalTestPassed': signalTestPassed,
+        'measuredSpeedKbps': ?measuredSpeedKbps,
+        if (signalNote != null && signalNote.trim().isNotEmpty)
+          'signalNote': signalNote.trim(),
+        'customerRepresentative': customerRepresentative.trim(),
+        'customerAccepted': customerAccepted,
+        if (handoverNote != null && handoverNote.trim().isNotEmpty)
+          'handoverNote': handoverNote.trim(),
+        if (materials.isNotEmpty)
+          'materials': materials.map((m) => m.toJson()).toList(),
+      },
+      fileBytes: attachmentBytes,
+      fileName: attachmentFileName,
+      contentType: attachmentContentType,
+    );
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderWorkflowModel> reviewInstallationReport(
+    String code, {
+    required String decision,
+    String? reviewNote,
+  }) async {
+    final raw = await client.postJson(
+      '/orders/${_seg(code)}/installation-report/review',
+      data: {
+        'decision': decision,
+        if (reviewNote != null && reviewNote.trim().isNotEmpty)
+          'reviewNote': reviewNote.trim(),
+      },
+    );
+    return OrderWorkflowModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<Uint8List> fetchDocumentBytes(int documentId) =>
+      client.getBytes('/documents/$documentId/download?inline=true');
+
+  // --- Technical Connections Lifecycle ---
+
+  @override
+  Future<List<ConnectionModel>> listConnections({
+    String? query,
+    String? status,
+    String? serviceType,
+    String? cityCode,
+    bool overdueOnly = false,
+  }) async {
+    final raw = await client.getJson(
+      '/connections',
+      queryParameters: {
+        'q': query,
+        'status': status,
+        'serviceType': serviceType,
+        'cityCode': cityCode,
+        if (overdueOnly) 'overdueOnly': true,
+      },
+    );
+    return _asList(raw).map(NexusJsonMappers.connectionFromJson).toList();
+  }
+
+  @override
+  Future<ConnectionModel> suspendConnection(
+    String accountId, {
+    required String reason,
+  }) async {
+    final raw = await client.postJson(
+      '/technical/connections/${_seg(accountId)}/suspend',
+      data: {'reason': reason.trim()},
+    );
+    return NexusJsonMappers.connectionFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<ConnectionModel> reactivateConnection(String accountId) async {
+    final raw = await client.postJson(
+      '/technical/connections/${_seg(accountId)}/reactivate',
+    );
+    return NexusJsonMappers.connectionFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<ConnectionModel> terminateConnection(
+    String accountId, {
+    String? note,
+  }) async {
+    final raw = await client.postJson(
+      '/technical/connections/${_seg(accountId)}/terminate',
+      data: (note != null && note.trim().isNotEmpty)
+          ? {'note': note.trim()}
+          : null,
+    );
+    return NexusJsonMappers.connectionFromJson(_asMap(raw));
+  }
+
+  // --- Retail ---
+
+  @override
+  Future<List<CustomerModel>> listCustomers({String? query}) async {
+    final raw = await client.getJson(
+      '/customers',
+      queryParameters: {'q': query, 'pageSize': 100},
+    );
+    return _asList(raw).map(NexusJsonMappers.customerFromJson).toList();
+  }
+
+  @override
+  Future<CustomerModel> createCustomer({
+    required String name,
+    required String phone,
+    required String address,
+    required String cityCode,
+    String? taxId,
+    String? email,
+    String? contactPerson,
+    String? customerType,
+    String? status,
+  }) async {
+    final raw = await client.postJson(
+      '/customers',
+      data: {
+        'name': name.trim(),
+        'phone': phone.trim(),
+        'address': address.trim(),
+        'cityCode': cityCode.trim(),
+        if (taxId != null && taxId.trim().isNotEmpty) 'taxId': taxId.trim(),
+        if (email != null && email.trim().isNotEmpty) 'email': email.trim(),
+        if (contactPerson != null && contactPerson.trim().isNotEmpty)
+          'contactPerson': contactPerson.trim(),
+        if (customerType != null && customerType.trim().isNotEmpty)
+          'customerType': customerType.trim(),
+        if (status != null && status.trim().isNotEmpty) 'status': status.trim(),
+      },
+    );
+    return NexusJsonMappers.customerFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<CustomerModel> updateCustomer(
+    int id, {
+    required String name,
+    required String phone,
+    required String address,
+    required String cityCode,
+    String? taxId,
+    String? email,
+    String? contactPerson,
+    String? customerType,
+    String? status,
+  }) async {
+    final raw = await client.putJson(
+      '/customers/$id',
+      data: {
+        'name': name.trim(),
+        'phone': phone.trim(),
+        'address': address.trim(),
+        'cityCode': cityCode.trim(),
+        'taxId': (taxId != null && taxId.trim().isNotEmpty) ? taxId.trim() : null,
+        'email': (email != null && email.trim().isNotEmpty) ? email.trim() : null,
+        'contactPerson':
+            (contactPerson != null && contactPerson.trim().isNotEmpty)
+                ? contactPerson.trim()
+                : null,
+        if (customerType != null && customerType.trim().isNotEmpty)
+          'customerType': customerType.trim(),
+        if (status != null && status.trim().isNotEmpty) 'status': status.trim(),
+      },
+    );
+    return NexusJsonMappers.customerFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<List<ServiceRequestModel>> listPendingRequests() async {
+    final raw = await client.getJson('/requests');
+    return _asList(raw).map(NexusJsonMappers.serviceRequestFromJson).toList();
+  }
+
+  @override
+  Future<ServiceRequestModel> createRequest({
+    required int customerId,
+    required int planId,
+    required bool hasNexusLandline,
+    int connectionCount = 1,
+    int? requestedProductId,
+  }) async {
+    final raw = await client.postJson(
+      '/requests',
+      data: {
+        'customerId': customerId,
+        'planId': planId,
+        'hasNexusLandline': hasNexusLandline,
+        'connectionCount': connectionCount,
+        'requestedProductId': ?requestedProductId,
+      },
+    );
+    return NexusJsonMappers.serviceRequestFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderModel> confirmRequest(int requestId) async {
+    final raw = await client.postJson('/requests/$requestId/confirm');
+    return NexusJsonMappers.orderFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<List<OrderModel>> listOrders({String? code, String? status}) async {
+    final raw = await client.getJson(
+      '/orders/search',
+      queryParameters: {
+        'code': code,
+        'status': status,
+        'pageSize': 100,
+      },
+    );
+    return _asList(raw).map(NexusJsonMappers.orderFromJson).toList();
+  }
+
+  @override
+  Future<OrderDetailModel> getOrderDetail(String code) async {
+    final raw = await client.getJson('/orders/${_seg(code)}');
+    return OrderDetailModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderModel> cancelOrder(String code, {required String reason}) async {
+    final raw = await client.postJson(
+      '/orders/${_seg(code)}/cancel',
+      data: {'reason': reason.trim()},
+    );
+    return NexusJsonMappers.orderFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<List<BillingAccountModel>> listRetailBillingAccounts({
+    String? query,
+    String? status,
+    String? cityCode,
+  }) async {
+    final billingFuture = client.getJson(
+      '/retail/billing/accounts',
+      queryParameters: {
+        'q': query,
+        'status': status,
+        'cityCode': cityCode,
+        'pageSize': 100,
+      },
+    );
+    final depositsFuture = listDeposits().catchError(
+      (_) => const <DepositLedgerModel>[],
+    );
+    final results = await Future.wait<dynamic>([billingFuture, depositsFuture]);
+    final accounts = _asList(results[0])
+        .map(NexusJsonMappers.billingAccountFromJson)
+        .toList();
+    final deposits = results[1] as List<DepositLedgerModel>;
+    return _enrichBillingWithDeposits(accounts, deposits);
+  }
+
+  @override
+  Future<BillingAccountModel> recordRetailPayment(
+    String accountId, {
+    double? amount,
+    int? invoiceId,
+    String? method,
+    String? reference,
+    String? note,
+    String? operationId,
+  }) async {
+    final raw = await client.postJson(
+      '/retail/billing/accounts/${_seg(accountId)}/payment',
+      data: {
+        'amount': ?amount,
+        'invoiceId': ?invoiceId,
+        if (method != null && method.trim().isNotEmpty) 'method': method.trim(),
+        if (reference != null && reference.trim().isNotEmpty)
+          'reference': reference.trim(),
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        'operationId': operationId ?? generateOperationId('RETPAY'),
+      },
+    );
+    return NexusJsonMappers.billingAccountFromJson(_asMap(raw));
+  }
+
+  // --- Billing & Deposits ---
+
+  @override
+  Future<List<BillingAccountModel>> listBillingAccounts({
+    String? query,
+    String? status,
+    String? cityCode,
+  }) async {
+    final billingFuture = client.getJson(
+      '/billing/accounts',
+      queryParameters: {
+        'q': query,
+        'status': status,
+        'cityCode': cityCode,
+        'pageSize': 100,
+      },
+    );
+    final depositsFuture = listDeposits().catchError(
+      (_) => const <DepositLedgerModel>[],
+    );
+    final results = await Future.wait<dynamic>([billingFuture, depositsFuture]);
+    final accounts = _asList(results[0])
+        .map(NexusJsonMappers.billingAccountFromJson)
+        .toList();
+    final deposits = results[1] as List<DepositLedgerModel>;
+    return _enrichBillingWithDeposits(accounts, deposits);
+  }
+
+  @override
+  Future<BillingAccountModel> createInvoice(
+    String accountId, {
+    double localMinutes = 0,
+    double stdMinutes = 0,
+    num? mobileMinutes,
+    double equipmentFee = 0,
+    String? periodStart,
+    String? periodEnd,
+  }) async {
+    final raw = await client.postJson(
+      '/billing/accounts/${_seg(accountId)}',
+      data: {
+        'localMinutes': localMinutes,
+        'stdMinutes': stdMinutes,
+        'mobileMinutes': (mobileMinutes ?? 0).toDouble(),
+        'equipmentFee': equipmentFee,
+        if (periodStart != null && periodStart.trim().isNotEmpty)
+          'periodStart': periodStart.trim(),
+        if (periodEnd != null && periodEnd.trim().isNotEmpty)
+          'periodEnd': periodEnd.trim(),
+      },
+    );
+    return NexusJsonMappers.billingAccountFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<BillingAccountModel> recordBillingPayment(
+    String accountId, {
+    double? amount,
+    int? invoiceId,
+    String? method,
+    String? reference,
+    String? note,
+    String? operationId,
+  }) async {
+    final raw = await client.postJson(
+      '/billing/accounts/${_seg(accountId)}/payment',
+      data: {
+        'amount': ?amount,
+        'invoiceId': ?invoiceId,
+        if (method != null && method.trim().isNotEmpty) 'method': method.trim(),
+        if (reference != null && reference.trim().isNotEmpty)
+          'reference': reference.trim(),
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        'operationId': operationId ?? generateOperationId('BILPAY'),
+      },
+    );
+    return NexusJsonMappers.billingAccountFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<List<DepositLedgerModel>> listDeposits({String? query}) async {
+    final raw = await client.getJson(
+      '/deposits',
+      queryParameters: {'q': query},
+    );
+    return _asList(raw).map(NexusJsonMappers.depositFromJson).toList();
+  }
+
+  @override
+  Future<DepositLedgerModel> collectDeposit(
+    String orderCode, {
+    required double amount,
+    required String method,
+    required String reference,
+    required String note,
+    String? operationId,
+  }) async {
+    final raw = await client.postJson(
+      '/deposits/${_seg(orderCode)}/collections',
+      data: {
+        'amount': amount,
+        'operationId': operationId ?? generateOperationId('DEPCOL'),
+        'method': method,
+        'reference': reference.trim(),
+        'note': note.trim(),
+      },
+    );
+    return NexusJsonMappers.depositFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<DepositLedgerModel> refundDeposit(
+    String orderCode, {
+    required double amount,
+    required String method,
+    required String reference,
+    required String note,
+    String? operationId,
+  }) async {
+    final raw = await client.postJson(
+      '/deposits/${_seg(orderCode)}/refunds',
+      data: {
+        'amount': amount,
+        'operationId': operationId ?? generateOperationId('DEPREF'),
+        'method': method,
+        'reference': reference.trim(),
+        'note': note.trim(),
+      },
+    );
+    return NexusJsonMappers.depositFromJson(_asMap(raw));
+  }
+
+  // --- Admin Read-Only ---
+
+  @override
+  Future<List<StaffAccountModel>> listEmployees() async {
+    final raw = await client.getJson('/employees');
+    return _asList(raw).map(NexusJsonMappers.staffAccountFromJson).toList();
+  }
+
+  @override
+  Future<List<PlanChangeRequestModel>> listPlanChanges({String? status}) async {
+    final raw = await client.getJson(
+      '/plan-changes',
+      queryParameters: {'status': status},
+    );
+    return _asList(raw).map(NexusJsonMappers.planChangeFromJson).toList();
+  }
+}

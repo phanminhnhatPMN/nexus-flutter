@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "961609977143",
+    "project_id": "nexus-service-pmn-2026",
+    "storage_bucket": "nexus-service-pmn-2026.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:961609977143:android:e808052b9c7c0211a4deb2",
+        "android_client_info": {
+          "package_name": "com.nexus.service"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC6kFBYFEp0jZIXTYBAJbfW8Hlai92igbA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

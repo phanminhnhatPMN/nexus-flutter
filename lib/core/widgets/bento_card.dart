@@ -2,8 +2,8 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:app_nexus_service/core/theme/nexus_theme.dart';
 
-/// Signature Apple Light Bento card (`22px` corners, hairline border, soft ambient lift).
-class BentoCard extends StatelessWidget {
+/// Signature Apple Light Bento card (`24px` corners, hairline border, dual ambient+contact lift).
+class BentoCard extends StatefulWidget {
   const BentoCard({
     super.key,
     required this.child,
@@ -11,7 +11,8 @@ class BentoCard extends StatelessWidget {
     this.onTap,
     this.backgroundColor = NexusColors.surface,
     this.borderColor = NexusColors.hairline,
-    this.radius = 22,
+    this.radius = 24,
+    this.gradient,
   });
 
   final Widget child;
@@ -20,36 +21,73 @@ class BentoCard extends StatelessWidget {
   final Color backgroundColor;
   final Color borderColor;
   final double radius;
+  final Gradient? gradient;
+
+  @override
+  State<BentoCard> createState() => _BentoCardState();
+}
+
+class _BentoCardState extends State<BentoCard> {
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
-    final container = Container(
+    final effectiveBorder = widget.borderColor == NexusColors.hairline
+        ? NexusColors.borderSubtle
+        : widget.borderColor;
+
+    final card = Container(
       decoration: BoxDecoration(
-        color: backgroundColor,
-        borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: borderColor, width: 1),
+        color: widget.gradient == null ? widget.backgroundColor : null,
+        gradient: widget.gradient,
+        borderRadius: BorderRadius.circular(widget.radius),
+        border: Border.all(color: effectiveBorder, width: 0.75),
         boxShadow: const [
           BoxShadow(
+            color: NexusColors.shadowContact,
+            blurRadius: 3,
+            offset: Offset(0, 1),
+          ),
+          BoxShadow(
             color: NexusColors.shadowAmbient,
-            blurRadius: 16,
-            offset: Offset(0, 4),
+            blurRadius: 20,
+            spreadRadius: -2,
+            offset: Offset(0, 8),
           ),
         ],
       ),
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(radius),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(radius),
-          child: Padding(
-            padding: padding,
-            child: child,
-          ),
-        ),
+        borderRadius: BorderRadius.circular(widget.radius),
+        clipBehavior: Clip.antiAlias,
+        child: widget.onTap == null
+            ? Padding(
+                padding: widget.padding,
+                child: widget.child,
+              )
+            : InkWell(
+                onTap: widget.onTap,
+                onHighlightChanged: (highlighted) {
+                  if (mounted && _pressed != highlighted) {
+                    setState(() => _pressed = highlighted);
+                  }
+                },
+                borderRadius: BorderRadius.circular(widget.radius),
+                child: Padding(
+                  padding: widget.padding,
+                  child: widget.child,
+                ),
+              ),
       ),
     );
-    return container;
+
+    if (widget.onTap == null) return card;
+    return AnimatedScale(
+      scale: _pressed ? 0.985 : 1.0,
+      duration: const Duration(milliseconds: 110),
+      curve: Curves.easeOutCubic,
+      child: card,
+    );
   }
 }
 
@@ -74,11 +112,15 @@ class BentoChevronCircle extends StatelessWidget {
       decoration: BoxDecoration(
         color: backgroundColor,
         shape: BoxShape.circle,
+        border: Border.all(color: const Color(0x0D000000), width: 0.6),
       ),
-      child: Icon(
-        CupertinoIcons.chevron_forward,
-        size: size * 0.54,
-        color: iconColor,
+      child: Padding(
+        padding: const EdgeInsets.only(left: 1),
+        child: Icon(
+          CupertinoIcons.chevron_forward,
+          size: size * 0.54,
+          color: iconColor,
+        ),
       ),
     );
   }
@@ -173,17 +215,31 @@ class BentoMiniBarChart extends StatelessWidget {
     return SizedBox(
       height: height,
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           for (var i = 0; i < values.length; i++) ...[
             Expanded(
               child: Container(
-                height: (values[i].clamp(0.15, 1.0) * height),
                 decoration: BoxDecoration(
-                  color: i >= values.length - 2
-                      ? color
-                      : color.withValues(alpha: 0.28 + (values[i] * 0.35)),
-                  borderRadius: BorderRadius.circular(3),
+                  color: NexusColors.surfaceMuted,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                alignment: Alignment.bottomCenter,
+                child: Container(
+                  height: (values[i].clamp(0.15, 1.0) * height),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    gradient: i >= values.length - 2
+                        ? LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [color, color.withValues(alpha: 0.72)],
+                          )
+                        : null,
+                    color: i >= values.length - 2
+                        ? null
+                        : color.withValues(alpha: 0.28 + (values[i] * 0.35)),
+                  ),
                 ),
               ),
             ),
@@ -191,6 +247,181 @@ class BentoMiniBarChart extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// Centered Apple-grade loading card.
+class BentoLoadingCard extends StatelessWidget {
+  const BentoLoadingCard({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const BentoCard(
+      padding: EdgeInsets.symmetric(vertical: 28),
+      child: Center(child: CupertinoActivityIndicator()),
+    );
+  }
+}
+
+/// Semantic error card with inline Retry trigger.
+class BentoErrorCard extends StatelessWidget {
+  const BentoErrorCard({
+    super.key,
+    required this.title,
+    required this.message,
+    required this.onRetry,
+  });
+
+  final String title;
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return BentoCard(
+      backgroundColor: NexusColors.dangerBg,
+      borderColor: NexusColors.dangerText.withValues(alpha: 0.28),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: Icon(
+              CupertinoIcons.exclamationmark_circle_fill,
+              size: 20,
+              color: NexusColors.dangerText,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: NexusTextStyles.cardTitle(
+                    color: NexusColors.dangerText,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(message, style: NexusTextStyles.caption()),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            onPressed: onRetry,
+            style: TextButton.styleFrom(
+              foregroundColor: NexusColors.dangerText,
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('Retry'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Compact Apple-style centered empty-state Bento card with circular tinted icon badge.
+class BentoEmptyCard extends StatelessWidget {
+  const BentoEmptyCard({
+    super.key,
+    required this.icon,
+    required this.iconColor,
+    required this.iconBackground,
+    required this.title,
+    this.subtitle,
+    this.action,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final Color iconBackground;
+  final String title;
+  final String? subtitle;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    return BentoCard(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: iconBackground,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 20, color: iconColor),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: NexusTextStyles.cardTitle(),
+            ),
+            if (subtitle != null && subtitle!.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                subtitle!,
+                textAlign: TextAlign.center,
+                style: NexusTextStyles.caption(),
+              ),
+            ],
+            if (action != null) ...[
+              const SizedBox(height: 14),
+              action!,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Unified header trailing action pill button (`+ New`, `+ New Order`, `+ Request`).
+class NexusHeaderActionPill extends StatelessWidget {
+  const NexusHeaderActionPill({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.color,
+    required this.onPressed,
+  });
+
+  final String label;
+  final IconData icon;
+  final Color color;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton.icon(
+      onPressed: onPressed,
+      style: FilledButton.styleFrom(
+        backgroundColor: color,
+        foregroundColor: Colors.white,
+        disabledBackgroundColor: NexusColors.surfaceMuted,
+        disabledForegroundColor: NexusColors.textTertiary,
+        elevation: 0,
+        minimumSize: const Size(0, 36),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: const StadiumBorder(),
+        padding: const EdgeInsets.symmetric(horizontal: 13),
+        textStyle: NexusTextStyles.caption(color: Colors.white).copyWith(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      icon: Icon(icon, size: 15),
+      label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
     );
   }
 }

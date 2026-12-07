@@ -1,5 +1,8 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
+import 'package:app_nexus_service/core/theme/nexus_theme.dart';
 import 'package:app_nexus_service/core/widgets/liquid_glass_nav_bar.dart';
 import 'package:app_nexus_service/features/admin/admin_catalog_screen.dart';
 import 'package:app_nexus_service/features/admin/admin_directory_screen.dart';
@@ -7,28 +10,88 @@ import 'package:app_nexus_service/features/admin/admin_overview_screen.dart';
 import 'package:app_nexus_service/features/auth/login_screen.dart';
 import 'package:app_nexus_service/features/auth/register_screen.dart';
 import 'package:app_nexus_service/features/billing/billing_accounts_screen.dart';
+import 'package:app_nexus_service/features/billing/billing_confirmations_screen.dart';
 import 'package:app_nexus_service/features/billing/billing_deposits_screen.dart';
 import 'package:app_nexus_service/features/customer/customer_bills_screen.dart';
 import 'package:app_nexus_service/features/customer/customer_orders_screen.dart';
 import 'package:app_nexus_service/features/customer/customer_overview_screen.dart';
-import 'package:app_nexus_service/features/public/public_account_screen.dart';
 import 'package:app_nexus_service/features/public/public_home_screen.dart';
 import 'package:app_nexus_service/features/public/public_plans_screen.dart';
 import 'package:app_nexus_service/features/public/public_track_screen.dart';
 import 'package:app_nexus_service/features/retail/retail_collections_screen.dart';
 import 'package:app_nexus_service/features/retail/retail_customers_screen.dart';
 import 'package:app_nexus_service/features/retail/retail_orders_screen.dart';
-import 'package:app_nexus_service/features/shared/role_profile_screen.dart';
 import 'package:app_nexus_service/features/splash/nexus_splash_screen.dart';
-import 'package:app_nexus_service/features/technical/technical_activation_screen.dart';
-import 'package:app_nexus_service/features/technical/technical_feasibility_screen.dart';
+import 'package:app_nexus_service/features/technical/technical_install_screen.dart';
 import 'package:app_nexus_service/features/technical/technical_lifecycle_screen.dart';
+import 'package:app_nexus_service/features/technical/technical_survey_screen.dart';
+import 'package:app_nexus_service/features/techlead/techlead_activate_screen.dart';
+import 'package:app_nexus_service/features/techlead/techlead_review_screen.dart';
 import 'package:app_nexus_service/mock/nexus_mock_data.dart';
 
-/// App-wide GoRouter configuration with animated launch splash and Liquid Glass role shells.
-final GoRouter appRouter = GoRouter(
-  initialLocation: '/splash',
-  routes: [
+NexusRole? requiredRoleForPath(String path) {
+  if (path.startsWith('/customer')) return NexusRole.customer;
+  if (path.startsWith('/retail')) return NexusRole.retail;
+  if (path.startsWith('/technical')) return NexusRole.technical;
+  if (path.startsWith('/techlead')) return NexusRole.techLead;
+  if (path.startsWith('/billing')) return NexusRole.billing;
+  if (path.startsWith('/admin')) return NexusRole.admin;
+  return null;
+}
+
+/// App-wide GoRouter builder with role-based auth guards and Liquid Glass shells.
+GoRouter createAppRouter(
+  NexusSessionController controller, {
+  String initialLocation = '/splash',
+}) {
+  return GoRouter(
+    initialLocation: initialLocation,
+    refreshListenable: controller,
+    redirect: (context, state) {
+      final path = state.uri.path;
+      if (path.isEmpty || path == '/') {
+        return controller.isAuthenticated
+            ? controller.role.defaultRoute
+            : '/public/home';
+      }
+      if (path.startsWith('/public')) {
+        controller.clearPendingDeepLink();
+        return null;
+      }
+      if (path == '/splash' || path.startsWith('/auth')) {
+        return null;
+      }
+      final expectedRole = requiredRoleForPath(path);
+      if (expectedRole == null) {
+        return controller.isAuthenticated
+            ? controller.role.defaultRoute
+            : '/public/home';
+      }
+      if (!controller.isAuthenticated) {
+        controller.setPendingDeepLink(path);
+        return '/auth/login';
+      }
+      if (controller.role != expectedRole) {
+        controller.clearPendingDeepLink();
+        return controller.role.defaultRoute;
+      }
+      final pending = controller.pendingDeepLink;
+      if (pending != null) {
+        final pendingRole = requiredRoleForPath(pending);
+        controller.clearPendingDeepLink();
+        if (pendingRole == controller.role && pending != path) {
+          return pending;
+        }
+      }
+      return null;
+    },
+    errorBuilder: (context, state) {
+      final target = controller.isAuthenticated
+          ? controller.role.defaultRoute
+          : '/public/home';
+      return _RouteFallbackRedirect(target: target);
+    },
+    routes: [
     GoRoute(
       path: '/splash',
       pageBuilder: (context, state) => CustomTransitionPage<void>(
@@ -71,11 +134,6 @@ final GoRouter appRouter = GoRouter(
             icon: CupertinoIcons.search,
             activeIcon: CupertinoIcons.search_circle_fill,
           ),
-          LiquidGlassTabItem(
-            label: 'Account',
-            icon: CupertinoIcons.person_circle,
-            activeIcon: CupertinoIcons.person_circle_fill,
-          ),
         ],
       ),
       branches: [
@@ -87,9 +145,6 @@ final GoRouter appRouter = GoRouter(
         ]),
         StatefulShellBranch(routes: [
           GoRoute(path: '/public/track', builder: (_, _) => const PublicTrackScreen()),
-        ]),
-        StatefulShellBranch(routes: [
-          GoRoute(path: '/public/account', builder: (_, _) => const PublicAccountScreen()),
         ]),
       ],
     ),
@@ -117,11 +172,6 @@ final GoRouter appRouter = GoRouter(
             icon: CupertinoIcons.doc_text,
             activeIcon: CupertinoIcons.doc_text_fill,
           ),
-          LiquidGlassTabItem(
-            label: 'Profile',
-            icon: CupertinoIcons.person_circle,
-            activeIcon: CupertinoIcons.person_circle_fill,
-          ),
         ],
       ),
       branches: [
@@ -133,12 +183,6 @@ final GoRouter appRouter = GoRouter(
         ]),
         StatefulShellBranch(routes: [
           GoRoute(path: '/customer/bills', builder: (_, _) => const CustomerBillsScreen()),
-        ]),
-        StatefulShellBranch(routes: [
-          GoRoute(
-            path: '/customer/profile',
-            builder: (_, _) => const RoleProfileScreen(role: NexusRole.customer),
-          ),
         ]),
       ],
     ),
@@ -166,11 +210,6 @@ final GoRouter appRouter = GoRouter(
             icon: CupertinoIcons.money_dollar_circle,
             activeIcon: CupertinoIcons.money_dollar_circle_fill,
           ),
-          LiquidGlassTabItem(
-            label: 'Profile',
-            icon: CupertinoIcons.person_circle,
-            activeIcon: CupertinoIcons.person_circle_fill,
-          ),
         ],
       ),
       branches: [
@@ -182,12 +221,6 @@ final GoRouter appRouter = GoRouter(
         ]),
         StatefulShellBranch(routes: [
           GoRoute(path: '/retail/collections', builder: (_, _) => const RetailCollectionsScreen()),
-        ]),
-        StatefulShellBranch(routes: [
-          GoRoute(
-            path: '/retail/profile',
-            builder: (_, _) => const RoleProfileScreen(role: NexusRole.retail),
-          ),
         ]),
       ],
     ),
@@ -201,42 +234,31 @@ final GoRouter appRouter = GoRouter(
         onTap: (i) => shell.goBranch(i, initialLocation: i == shell.currentIndex),
         items: const [
           LiquidGlassTabItem(
-            label: 'Feasibility',
-            icon: CupertinoIcons.checkmark_shield,
-            activeIcon: CupertinoIcons.checkmark_shield_fill,
+            label: 'Survey',
+            icon: CupertinoIcons.doc_text_search,
+            activeIcon: CupertinoIcons.doc_text_search,
           ),
           LiquidGlassTabItem(
-            label: 'Activate',
-            icon: CupertinoIcons.bolt,
-            activeIcon: CupertinoIcons.bolt_fill,
+            label: 'Install',
+            icon: CupertinoIcons.wrench,
+            activeIcon: CupertinoIcons.wrench_fill,
           ),
           LiquidGlassTabItem(
             label: 'Lifecycle',
             icon: CupertinoIcons.antenna_radiowaves_left_right,
             activeIcon: CupertinoIcons.antenna_radiowaves_left_right,
           ),
-          LiquidGlassTabItem(
-            label: 'Profile',
-            icon: CupertinoIcons.person_circle,
-            activeIcon: CupertinoIcons.person_circle_fill,
-          ),
         ],
       ),
       branches: [
         StatefulShellBranch(routes: [
-          GoRoute(path: '/technical/feasibility', builder: (_, _) => const TechnicalFeasibilityScreen()),
+          GoRoute(path: '/technical/survey', builder: (_, _) => const TechnicalSurveyScreen()),
         ]),
         StatefulShellBranch(routes: [
-          GoRoute(path: '/technical/activation', builder: (_, _) => const TechnicalActivationScreen()),
+          GoRoute(path: '/technical/install', builder: (_, _) => const TechnicalInstallScreen()),
         ]),
         StatefulShellBranch(routes: [
           GoRoute(path: '/technical/lifecycle', builder: (_, _) => const TechnicalLifecycleScreen()),
-        ]),
-        StatefulShellBranch(routes: [
-          GoRoute(
-            path: '/technical/profile',
-            builder: (_, _) => const RoleProfileScreen(role: NexusRole.technical),
-          ),
         ]),
       ],
     ),
@@ -255,14 +277,14 @@ final GoRouter appRouter = GoRouter(
             activeIcon: CupertinoIcons.creditcard_fill,
           ),
           LiquidGlassTabItem(
+            label: 'Confirm',
+            icon: CupertinoIcons.checkmark_seal,
+            activeIcon: CupertinoIcons.checkmark_seal_fill,
+          ),
+          LiquidGlassTabItem(
             label: 'Deposits',
             icon: CupertinoIcons.layers,
             activeIcon: CupertinoIcons.layers_fill,
-          ),
-          LiquidGlassTabItem(
-            label: 'Profile',
-            icon: CupertinoIcons.person_circle,
-            activeIcon: CupertinoIcons.person_circle_fill,
           ),
         ],
       ),
@@ -271,13 +293,10 @@ final GoRouter appRouter = GoRouter(
           GoRoute(path: '/billing/accounts', builder: (_, _) => const BillingAccountsScreen()),
         ]),
         StatefulShellBranch(routes: [
-          GoRoute(path: '/billing/deposits', builder: (_, _) => const BillingDepositsScreen()),
+          GoRoute(path: '/billing/confirmations', builder: (_, _) => const BillingConfirmationsScreen()),
         ]),
         StatefulShellBranch(routes: [
-          GoRoute(
-            path: '/billing/profile',
-            builder: (_, _) => const RoleProfileScreen(role: NexusRole.billing),
-          ),
+          GoRoute(path: '/billing/deposits', builder: (_, _) => const BillingDepositsScreen()),
         ]),
       ],
     ),
@@ -305,11 +324,6 @@ final GoRouter appRouter = GoRouter(
             icon: CupertinoIcons.person_2,
             activeIcon: CupertinoIcons.person_2_fill,
           ),
-          LiquidGlassTabItem(
-            label: 'Profile',
-            icon: CupertinoIcons.person_circle,
-            activeIcon: CupertinoIcons.person_circle_fill,
-          ),
         ],
       ),
       branches: [
@@ -322,13 +336,78 @@ final GoRouter appRouter = GoRouter(
         StatefulShellBranch(routes: [
           GoRoute(path: '/admin/directory', builder: (_, _) => const AdminDirectoryScreen()),
         ]),
+      ],
+    ),
+
+    // 7. Tech-Lead Shell
+    StatefulShellRoute.indexedStack(
+      builder: (context, state, shell) => NexusRoleScaffold(
+        body: shell,
+        accentColor: NexusRole.techLead.accent,
+        currentIndex: shell.currentIndex,
+        onTap: (i) => shell.goBranch(i, initialLocation: i == shell.currentIndex),
+        items: const [
+          LiquidGlassTabItem(
+            label: 'Review',
+            icon: CupertinoIcons.doc_checkmark,
+            activeIcon: CupertinoIcons.doc_checkmark_fill,
+          ),
+          LiquidGlassTabItem(
+            label: 'Activate',
+            icon: CupertinoIcons.bolt,
+            activeIcon: CupertinoIcons.bolt_fill,
+          ),
+          LiquidGlassTabItem(
+            label: 'Lines',
+            icon: CupertinoIcons.antenna_radiowaves_left_right,
+            activeIcon: CupertinoIcons.antenna_radiowaves_left_right,
+          ),
+        ],
+      ),
+      branches: [
+        StatefulShellBranch(routes: [
+          GoRoute(path: '/techlead/review', builder: (_, _) => const TechLeadReviewScreen()),
+        ]),
+        StatefulShellBranch(routes: [
+          GoRoute(path: '/techlead/activate', builder: (_, _) => const TechLeadActivateScreen()),
+        ]),
         StatefulShellBranch(routes: [
           GoRoute(
-            path: '/admin/profile',
-            builder: (_, _) => const RoleProfileScreen(role: NexusRole.admin),
+            path: '/techlead/lifecycle',
+            builder: (_, _) => const TechnicalLifecycleScreen(role: NexusRole.techLead),
           ),
         ]),
       ],
     ),
   ],
-);
+  );
+}
+
+class _RouteFallbackRedirect extends StatefulWidget {
+  const _RouteFallbackRedirect({required this.target});
+
+  final String target;
+
+  @override
+  State<_RouteFallbackRedirect> createState() => _RouteFallbackRedirectState();
+}
+
+class _RouteFallbackRedirectState extends State<_RouteFallbackRedirect> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        context.go(widget.target);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(
+      backgroundColor: NexusColors.canvas,
+      body: SizedBox.shrink(),
+    );
+  }
+}

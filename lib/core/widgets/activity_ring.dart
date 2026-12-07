@@ -30,22 +30,35 @@ class NexusActivityRing extends StatelessWidget {
       child: Stack(
         alignment: Alignment.center,
         children: [
-          CustomPaint(
-            size: Size.square(size),
-            painter: _ActivityRingPainter(
-              progress: clamped,
-              color: color,
-              trackColor: color.withValues(alpha: 0.16),
-              strokeWidth: strokeWidth,
-            ),
+          TweenAnimationBuilder<double>(
+            tween: Tween<double>(begin: 0, end: clamped),
+            duration: const Duration(milliseconds: 420),
+            curve: Curves.easeOutCubic,
+            builder: (context, animValue, _) {
+              return CustomPaint(
+                size: Size.square(size),
+                painter: _ActivityRingPainter(
+                  progress: animValue,
+                  color: color,
+                  trackColor: color.withValues(alpha: 0.14),
+                  strokeWidth: strokeWidth,
+                ),
+              );
+            },
           ),
           if (centerLabel != null)
-            Text(
-              centerLabel!,
-              style: NexusTextStyles.monoCode(
-                fontSize: size * 0.21,
-                fontWeight: FontWeight.w700,
-                color: NexusColors.textPrimary,
+            Padding(
+              padding: EdgeInsets.all(strokeWidth + 4),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  centerLabel!,
+                  style: NexusTextStyles.monoCode(
+                    fontSize: size * 0.21,
+                    fontWeight: FontWeight.w700,
+                    color: NexusColors.textPrimary,
+                  ),
+                ),
               ),
             )
           else if (centerIcon != null)
@@ -84,15 +97,20 @@ class _ActivityRingPainter extends CustomPainter {
 
     if (progress <= 0) return;
 
+    final rect = Rect.fromCircle(center: center, radius: radius);
     final sweep = 2 * math.pi * progress;
     final activePaint = Paint()
-      ..color = color
+      ..shader = SweepGradient(
+        colors: [color.withValues(alpha: 0.72), color, color],
+        stops: const [0.0, 0.45, 1.0],
+        transform: const GradientRotation(-math.pi / 2),
+      ).createShader(rect)
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeWidth
       ..strokeCap = StrokeCap.round;
 
     canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius),
+      rect,
       -math.pi / 2,
       sweep,
       false,

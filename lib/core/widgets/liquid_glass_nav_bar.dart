@@ -1,5 +1,6 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:app_nexus_service/core/theme/nexus_theme.dart';
 
 class LiquidGlassTabItem {
@@ -32,46 +33,130 @@ class LiquidGlassNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final count = items.length;
+    final safeIndex = count > 0 ? currentIndex.clamp(0, count - 1) : 0;
+    final alignX =
+        count <= 1 ? 0.0 : -1.0 + (2.0 * safeIndex / (count - 1));
+
     return Padding(
       padding: EdgeInsets.fromLTRB(16, 0, 16, bottomInset > 0 ? bottomInset : 12),
       child: Container(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(32),
-          boxShadow: [
+          boxShadow: const [
             BoxShadow(
-              color: Colors.black.withValues(alpha: 0.10),
-              blurRadius: 24,
-              offset: const Offset(0, 8),
+              color: Color(0x16000000),
+              blurRadius: 28,
+              offset: Offset(0, 10),
+            ),
+            BoxShadow(
+              color: Color(0x0A000000),
+              blurRadius: 4,
+              offset: Offset(0, 2),
             ),
           ],
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(32),
           child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-            child: Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.86),
-                borderRadius: BorderRadius.circular(32),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.95),
-                  width: 1.2,
+            filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+            child: Stack(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        NexusColors.glassFillTop,
+                        NexusColors.glassFillBottom,
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(32),
+                    border: Border.all(
+                      color: const Color(0x16000000),
+                      width: 0.75,
+                    ),
+                  ),
+                  child: Stack(
+                    children: [
+                      if (count > 0)
+                        Positioned.fill(
+                          child: AnimatedAlign(
+                            alignment: Alignment(alignX, 0),
+                            duration: const Duration(milliseconds: 240),
+                            curve: Curves.easeOutCubic,
+                            child: FractionallySizedBox(
+                              widthFactor: 1 / count,
+                              heightFactor: 1.0,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(26),
+                                  color: Colors.white.withValues(alpha: 0.76),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.85),
+                                    width: 0.8,
+                                  ),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x0F000000),
+                                      blurRadius: 10,
+                                      offset: Offset(0, 3),
+                                    ),
+                                  ],
+                                ),
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(26),
+                                    color: accentColor.withValues(alpha: 0.12),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      Row(
+                        children: [
+                          for (var i = 0; i < count; i++)
+                            Expanded(
+                              child: _GlassTabButton(
+                                item: items[i],
+                                selected: i == safeIndex,
+                                accentColor: accentColor,
+                                onTap: () {
+                                  if (i != safeIndex) {
+                                    HapticFeedback.selectionClick();
+                                  }
+                                  onTap(i);
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              child: Row(
-                children: [
-                  for (var i = 0; i < items.length; i++)
-                    Expanded(
-                      child: _GlassTabButton(
-                        item: items[i],
-                        selected: i == currentIndex,
-                        accentColor: accentColor,
-                        onTap: () => onTap(i),
+                Positioned(
+                  top: 0,
+                  left: 20,
+                  right: 20,
+                  child: IgnorePointer(
+                    child: Container(
+                      height: 1,
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [
+                            Colors.white.withValues(alpha: 0.0),
+                            Colors.white.withValues(alpha: 0.9),
+                            Colors.white.withValues(alpha: 0.0),
+                          ],
+                        ),
                       ),
                     ),
-                ],
-              ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -95,25 +180,26 @@ class _GlassTabButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fg = selected ? accentColor : NexusColors.textSecondary;
+    final fg = selected
+        ? NexusColors.readableAccent(accentColor)
+        : NexusColors.textSecondary;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeOutCubic,
+      child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-        decoration: BoxDecoration(
-          color: selected ? accentColor.withValues(alpha: 0.13) : Colors.transparent,
-          borderRadius: BorderRadius.circular(26),
-        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              selected ? item.activeIcon : item.icon,
-              size: 21,
-              color: fg,
+            AnimatedScale(
+              scale: selected ? 1.06 : 1.0,
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              child: Icon(
+                selected ? item.activeIcon : item.icon,
+                size: 21,
+                color: fg,
+              ),
             ),
             const SizedBox(height: 3),
             Text(
@@ -151,23 +237,25 @@ class NexusRoleScaffold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     return Scaffold(
       backgroundColor: NexusColors.canvas,
       extendBody: true,
       body: Stack(
         children: [
           Positioned.fill(child: body),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: LiquidGlassNavBar(
-              items: items,
-              currentIndex: currentIndex,
-              accentColor: accentColor,
-              onTap: onTap,
+          if (!keyboardVisible)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: LiquidGlassNavBar(
+                items: items,
+                currentIndex: currentIndex,
+                accentColor: accentColor,
+                onTap: onTap,
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -179,7 +267,7 @@ class NexusScrollBody extends StatelessWidget {
   const NexusScrollBody({
     super.key,
     required this.children,
-    this.padding = const EdgeInsets.fromLTRB(16, 12, 16, 114),
+    this.padding = const EdgeInsets.fromLTRB(16, 12, 16, 108),
   });
 
   final List<Widget> children;
@@ -187,10 +275,12 @@ class NexusScrollBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final resolvedPadding = padding.add(EdgeInsets.only(bottom: bottomInset));
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: padding,
+        padding: resolvedPadding,
         children: children,
       ),
     );

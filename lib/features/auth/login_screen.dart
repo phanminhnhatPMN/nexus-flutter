@@ -1,13 +1,15 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:app_nexus_service/core/network/nexus_api_client.dart';
+import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
 import 'package:app_nexus_service/core/theme/nexus_theme.dart';
 import 'package:app_nexus_service/core/widgets/bento_card.dart';
 import 'package:app_nexus_service/core/widgets/nexus_brand_mark.dart';
 import 'package:app_nexus_service/core/widgets/nexus_sheet_helpers.dart';
 import 'package:app_nexus_service/mock/nexus_mock_data.dart';
 
-/// Unified Sign In screen supporting all 5 demo roles (Customer, Retail, Technical, Billing, Admin).
+/// Unified Sign In screen supporting all 6 demo roles (Customer, Retail, Technical, Tech-Lead, Billing, Admin).
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -19,6 +21,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _usernameController = TextEditingController(text: 'customer.demo');
   final _passwordController = TextEditingController(text: 'Nexus-Demo-2026!');
   bool _obscure = true;
+  bool _loading = false;
 
   @override
   void dispose() {
@@ -27,14 +30,40 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  void _signIn() {
-    final user = _usernameController.text.trim().toLowerCase();
-    final matched = NexusRole.values.firstWhere(
-      (r) => r.demoUsername == user,
-      orElse: () => NexusRole.customer,
-    );
-    showNexusToast(context, 'Signed in as ${matched.demoUsername}');
-    context.go(matched.defaultRoute);
+  Future<void> _signIn() async {
+    if (_loading) return;
+    final username = _usernameController.text.trim();
+    final password = _passwordController.text;
+    if (username.isEmpty || password.isEmpty) {
+      showNexusToast(context, 'Enter your username and password.', isError: true);
+      return;
+    }
+
+    setState(() => _loading = true);
+    try {
+      final session = await NexusScope.read(context).login(username, password);
+      if (!mounted) return;
+      final label = session.displayName ?? session.username ?? username;
+      showNexusToast(context, 'Signed in as $label');
+      context.go(session.nexusRole.defaultRoute);
+    } on NexusApiException catch (e) {
+      if (!mounted) return;
+      showNexusToast(context, e.message, isError: true);
+    } catch (_) {
+      if (!mounted) return;
+      showNexusToast(context, 'Unable to sign in. Please try again.', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  Future<void> _signInAsDemo(NexusRole role) async {
+    if (_loading) return;
+    _usernameController.text = role.demoUsername;
+    _passwordController.text = 'Nexus-Demo-2026!';
+    await _signIn();
   }
 
   @override
@@ -70,17 +99,25 @@ class _LoginScreenState extends State<LoginScreen> {
                   const SizedBox(height: 6),
                   TextField(
                     controller: _usernameController,
+                    enabled: !_loading,
                     style: NexusTextStyles.monoCode(fontSize: 14),
-                    decoration: const InputDecoration(hintText: 'customer.demo'),
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      hintText: 'customer.demo',
+                      prefixIcon: Icon(CupertinoIcons.person, size: 17),
+                    ),
                   ),
                   const SizedBox(height: 12),
                   Text('Password', style: NexusTextStyles.caption()),
                   const SizedBox(height: 6),
                   TextField(
                     controller: _passwordController,
+                    enabled: !_loading,
                     obscureText: _obscure,
+                    onSubmitted: (_) => _signIn(),
                     decoration: InputDecoration(
                       hintText: '••••••••••••',
+                      prefixIcon: const Icon(CupertinoIcons.lock, size: 17),
                       suffixIcon: IconButton(
                         icon: Icon(
                           _obscure ? CupertinoIcons.eye : CupertinoIcons.eye_slash,
@@ -92,9 +129,9 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                   const SizedBox(height: 16),
                   NexusPrimaryButton(
-                    label: 'Sign In to Nexus',
+                    label: _loading ? 'Signing In...' : 'Sign In to Nexus',
                     color: NexusColors.publicAccent,
-                    onPressed: _signIn,
+                    onPressed: _loading ? null : _signIn,
                   ),
                 ],
               ),
@@ -106,35 +143,46 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
             BentoCard(
               padding: const EdgeInsets.all(14),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final role in demoRoles)
-                    ActionChip(
-                      avatar: CircleAvatar(
-                        backgroundColor: role.accent,
-                        radius: 6,
-                      ),
-                      label: Text(
-                        role.label,
-                        style: NexusTextStyles.caption(color: NexusColors.textPrimary),
-                      ),
-                      backgroundColor: NexusColors.surfaceMuted,
-                      side: const BorderSide(color: NexusColors.hairline),
-                      onPressed: () {
-                        _usernameController.text = role.demoUsername;
-                        _passwordController.text = 'Nexus-Demo-2026!';
-                        context.go(role.defaultRoute);
-                      },
-                    ),
+                  Text(
+                    'One-tap sign-in for each portal role',
+                    style: NexusTextStyles.caption(),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final role in demoRoles)
+                        ActionChip(
+                          avatar: CircleAvatar(
+                            backgroundColor: role.accent,
+                            radius: 4.5,
+                          ),
+                          label: Text(
+                            role.label,
+                            style: NexusTextStyles.caption(
+                              color: NexusColors.textPrimary,
+                            ),
+                          ),
+                          backgroundColor: role.accent.withValues(alpha: 0.09),
+                          side: BorderSide(
+                            color: role.accent.withValues(alpha: 0.24),
+                          ),
+                          shape: const StadiumBorder(),
+                          onPressed: _loading ? null : () => _signInAsDemo(role),
+                        ),
+                    ],
+                  ),
                 ],
               ),
             ),
             const SizedBox(height: 14),
             Center(
               child: TextButton(
-                onPressed: () => context.push('/auth/register'),
+                onPressed: _loading ? null : () => context.push('/auth/register'),
                 child: const Text('New Customer? Create Self-Service Account'),
               ),
             ),

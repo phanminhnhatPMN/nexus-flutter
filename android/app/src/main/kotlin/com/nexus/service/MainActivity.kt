@@ -1,4 +1,4 @@
-package com.example.untitled
+package com.nexus.service
 
 import io.flutter.embedding.android.FlutterActivity
 

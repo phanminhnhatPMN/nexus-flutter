@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
 import 'package:app_nexus_service/core/theme/nexus_theme.dart';
 import 'package:app_nexus_service/core/widgets/nexus_brand_mark.dart';
 
@@ -19,47 +20,46 @@ class _NexusSplashScreenState extends State<NexusSplashScreen>
   Timer? _startTimer;
   bool _navigated = false;
 
-  late final Animation<double> _badgeScale = CurvedAnimation(
+  late final CurvedAnimation _badgeScale = CurvedAnimation(
     parent: _controller,
     curve: const Interval(0.0, 0.36, curve: Curves.easeOutBack),
   );
-  late final Animation<double> _badgeOpacity = CurvedAnimation(
+  late final CurvedAnimation _badgeOpacity = CurvedAnimation(
     parent: _controller,
     curve: const Interval(0.0, 0.24, curve: Curves.easeOut),
   );
-  late final Animation<double> _linkProgress = CurvedAnimation(
+  late final CurvedAnimation _linkProgress = CurvedAnimation(
     parent: _controller,
     curve: const Interval(0.18, 0.56, curve: Curves.easeOutCubic),
   );
-  late final Animation<double> _ringProgress = CurvedAnimation(
+  late final CurvedAnimation _ringProgress = CurvedAnimation(
     parent: _controller,
     curve: const Interval(0.24, 0.62, curve: Curves.easeInOutCubic),
   );
-  late final Animation<double> _pulseProgress = CurvedAnimation(
+  late final CurvedAnimation _pulseProgress = CurvedAnimation(
     parent: _controller,
     curve: const Interval(0.46, 0.72, curve: Curves.easeOutBack),
   );
-  late final Animation<double> _sonarPhase = CurvedAnimation(
+  late final CurvedAnimation _sonarPhase = CurvedAnimation(
     parent: _controller,
     curve: const Interval(0.50, 0.88, curve: Curves.easeOutCubic),
   );
-  late final Animation<double> _shimmerProgress = CurvedAnimation(
+  late final CurvedAnimation _shimmerProgress = CurvedAnimation(
     parent: _controller,
     curve: const Interval(0.48, 0.82, curve: Curves.easeInOut),
   );
-  late final Animation<double> _wordmarkOpacity = CurvedAnimation(
+  late final CurvedAnimation _wordmarkOpacity = CurvedAnimation(
     parent: _controller,
     curve: const Interval(0.54, 0.82, curve: Curves.easeOut),
+  );
+  late final CurvedAnimation _wordmarkSlideCurve = CurvedAnimation(
+    parent: _controller,
+    curve: const Interval(0.54, 0.84, curve: Curves.easeOutCubic),
   );
   late final Animation<Offset> _wordmarkSlide = Tween<Offset>(
     begin: const Offset(0, 0.24),
     end: Offset.zero,
-  ).animate(
-    CurvedAnimation(
-      parent: _controller,
-      curve: const Interval(0.54, 0.84, curve: Curves.easeOutCubic),
-    ),
-  );
+  ).animate(_wordmarkSlideCurve);
 
   @override
   void initState() {
@@ -91,6 +91,15 @@ class _NexusSplashScreenState extends State<NexusSplashScreen>
   @override
   void dispose() {
     _startTimer?.cancel();
+    _badgeScale.dispose();
+    _badgeOpacity.dispose();
+    _linkProgress.dispose();
+    _ringProgress.dispose();
+    _pulseProgress.dispose();
+    _sonarPhase.dispose();
+    _shimmerProgress.dispose();
+    _wordmarkOpacity.dispose();
+    _wordmarkSlideCurve.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -99,7 +108,12 @@ class _NexusSplashScreenState extends State<NexusSplashScreen>
     if (_navigated || !mounted) return;
     _startTimer?.cancel();
     _navigated = true;
-    context.go('/public/home');
+    final session = NexusScope.read(context).session;
+    context.go(
+      session.isAuthenticated
+          ? session.nexusRole.defaultRoute
+          : '/public/home',
+    );
   }
 
   @override
