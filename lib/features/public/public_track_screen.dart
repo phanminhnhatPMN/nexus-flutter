@@ -1,10 +1,12 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/network/nexus_api_client.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
 import 'package:app_nexus_service/core/theme/nexus_theme.dart';
 import 'package:app_nexus_service/core/widgets/bento_card.dart';
+import 'package:app_nexus_service/core/widgets/liquid_glass_nav_bar.dart';
 import 'package:app_nexus_service/core/widgets/nexus_sheet_helpers.dart';
 import 'package:app_nexus_service/core/widgets/page_header.dart';
 import 'package:app_nexus_service/core/widgets/status_pill.dart';
@@ -26,16 +28,31 @@ class _PublicTrackScreenState extends State<PublicTrackScreen> {
   bool _loading = false;
   String? _error;
   int _lookupSeq = 0;
+  String? _lastQueryCode;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        _loadCities();
+      if (!mounted) return;
+      _loadCities();
+      if (_lastQueryCode == null) {
         _lookup('B0000000001', isInitial: true);
       }
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final rawQ = GoRouterState.of(context).uri.queryParameters['q'];
+    final normalized = rawQ?.trim().toUpperCase().replaceAll('-', '');
+    if (normalized != null && normalized.isNotEmpty && normalized != _lastQueryCode) {
+      _lastQueryCode = normalized;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _lookup(normalized, isInitial: true);
+      });
+    }
   }
 
   @override
@@ -63,6 +80,9 @@ class _PublicTrackScreenState extends State<PublicTrackScreen> {
   }
 
   Future<void> _lookup(String raw, {bool isInitial = false}) async {
+    if (!isInitial) {
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
     final normalized = raw.trim().toUpperCase().replaceAll('-', '');
     if (normalized.isEmpty) {
       if (!isInitial) {
@@ -97,9 +117,6 @@ class _PublicTrackScreenState extends State<PublicTrackScreen> {
         _selected = null;
         _error = e.message;
       });
-      if (!isInitial) {
-        showNexusToast(context, e.message, isError: true);
-      }
     } catch (_) {
       if (!mounted || seq != _lookupSeq) return;
       const msg = 'Unable to reach tracking service.';
@@ -107,9 +124,6 @@ class _PublicTrackScreenState extends State<PublicTrackScreen> {
         _selected = null;
         _error = msg;
       });
-      if (!isInitial) {
-        showNexusToast(context, msg, isError: true);
-      }
     } finally {
       if (mounted && seq == _lookupSeq) {
         setState(() => _loading = false);
@@ -121,149 +135,163 @@ class _PublicTrackScreenState extends State<PublicTrackScreen> {
   Widget build(BuildContext context) {
     final selected = _selected;
 
-    return SafeArea(
-      bottom: false,
-      child: RefreshIndicator(
-        onRefresh: () => _lookup(_controller.text),
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 114),
-          children: [
-            const NexusPageHeader(
-              title: 'Track',
-              subtitle: 'Order & Connection Status',
-              role: NexusRole.public,
-            ),
-            BentoCard(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _controller,
-                          style: NexusTextStyles.monoCode(fontSize: 14.5),
-                          decoration: const InputDecoration(
-                            hintText: 'Order ID or Account ID',
-                            prefixIcon: Icon(CupertinoIcons.search, size: 18),
-                          ),
-                          onSubmitted: (v) => _lookup(v),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        width: 48,
-                        height: 48,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: NexusColors.publicAccent
-                                  .withValues(alpha: 0.28),
-                              blurRadius: 10,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: FilledButton(
-                          onPressed:
-                              _loading ? null : () => _lookup(_controller.text),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: NexusColors.publicAccent,
-                            foregroundColor: Colors.white,
-                            padding: EdgeInsets.zero,
-                            shape: const CircleBorder(),
-                          ),
-                          child: _loading
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(CupertinoIcons.arrow_right, size: 20),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      for (final sample in const [
-                        'B0000000001',
-                        'D0000000002',
-                        'B101000000000001',
-                      ])
-                        Builder(
-                          builder: (context) {
-                            final isActive = selected != null &&
-                                (selected.orderId == sample ||
-                                    selected.accountId == sample);
-                            return ActionChip(
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              shape: const StadiumBorder(),
-                              label: Text(
-                                sample,
-                                style: NexusTextStyles.monoCode(
-                                  fontSize: 11.5,
-                                  color: isActive
-                                      ? NexusColors.publicAccent
-                                      : NexusColors.textPrimary,
-                                ),
+    return RefreshIndicator(
+      color: NexusColors.publicAccent,
+      onRefresh: () => _lookup(_controller.text),
+      child: NexusScrollBody(
+        children: [
+          const NexusPageHeader(
+            title: 'Track',
+            subtitle: 'Order & Connection Status',
+            role: NexusRole.public,
+          ),
+          BentoCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _controller,
+                        builder: (context, value, _) {
+                          return TextField(
+                            controller: _controller,
+                            style: NexusTextStyles.monoCode(fontSize: 14.5),
+                            textInputAction: TextInputAction.search,
+                            textCapitalization: TextCapitalization.characters,
+                            autocorrect: false,
+                            decoration: InputDecoration(
+                              hintText: 'Order ID or Account ID',
+                              prefixIcon: const Icon(
+                                CupertinoIcons.search,
+                                size: 18,
                               ),
-                              backgroundColor: isActive
-                                  ? NexusColors.broadbandBg
-                                  : NexusColors.surfaceMuted,
-                              side: BorderSide(
+                              suffixIcon: value.text.isEmpty
+                                  ? null
+                                  : IconButton(
+                                      tooltip: 'Clear',
+                                      onPressed: () => _controller.clear(),
+                                      icon: const Icon(
+                                        CupertinoIcons.xmark_circle_fill,
+                                        size: 17,
+                                        color: NexusColors.textTertiary,
+                                      ),
+                                    ),
+                            ),
+                            onSubmitted: (v) => _lookup(v),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: NexusColors.publicAccent.withValues(alpha: 0.28),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: FilledButton(
+                        onPressed:
+                            _loading ? null : () => _lookup(_controller.text),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: NexusColors.publicAccent,
+                          foregroundColor: Colors.white,
+                          padding: EdgeInsets.zero,
+                          shape: const CircleBorder(),
+                        ),
+                        child: _loading
+                            ? const CupertinoActivityIndicator(
+                                radius: 9,
+                                color: Colors.white,
+                              )
+                            : const Icon(CupertinoIcons.arrow_right, size: 20),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final sample in const [
+                      'B0000000001',
+                      'D0000000002',
+                      'B101000000000001',
+                    ])
+                      Builder(
+                        builder: (context) {
+                          final isActive = selected != null &&
+                              (selected.orderId == sample ||
+                                  selected.accountId == sample);
+                          return ActionChip(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 8,
+                            ),
+                            shape: const StadiumBorder(),
+                            label: Text(
+                              sample,
+                              style: NexusTextStyles.monoCode(
+                                fontSize: 11.5,
                                 color: isActive
                                     ? NexusColors.publicAccent
-                                    : NexusColors.hairline,
+                                    : NexusColors.textPrimary,
                               ),
-                              onPressed:
-                                  _loading ? null : () => _lookup(sample),
-                            );
-                          },
-                        ),
-                    ],
-                  ),
-                ],
-              ),
+                            ),
+                            backgroundColor: isActive
+                                ? NexusColors.broadbandBg
+                                : NexusColors.surfaceMuted,
+                            side: BorderSide(
+                              color: isActive
+                                  ? NexusColors.publicAccent
+                                  : NexusColors.hairline,
+                            ),
+                            onPressed:
+                                _loading ? null : () => _lookup(sample),
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              ],
             ),
-            if (_error != null) ...[
-              const SizedBox(height: 12),
-              BentoErrorCard(
-                title: 'Lookup failed',
-                message: _error!,
-                onRetry: () => _lookup(_controller.text),
-              ),
-            ],
-            if (selected != null) ...[
-              const SizedBox(height: 12),
-              _buildResultCard(selected),
-            ] else if (_loading) ...[
-              const SizedBox(height: 12),
-              const BentoLoadingCard(),
-            ] else if (_error == null) ...[
-              const SizedBox(height: 12),
-              const BentoEmptyCard(
-                icon: CupertinoIcons.location_north,
-                iconColor: NexusColors.publicAccent,
-                iconBackground: NexusColors.broadbandBg,
-                title: 'Ready to track',
-                subtitle:
-                    'Enter an 11-character Order ID or 16-character Account ID above to track progress.',
-              ),
-            ],
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            BentoErrorCard(
+              title: 'Lookup failed',
+              message: _error!,
+              onRetry: () => _lookup(_controller.text),
+            ),
           ],
-        ),
+          if (selected != null) ...[
+            const SizedBox(height: 12),
+            _buildResultCard(selected),
+          ] else if (_loading) ...[
+            const SizedBox(height: 12),
+            const BentoLoadingCard(),
+          ] else if (_error == null) ...[
+            const SizedBox(height: 12),
+            const BentoEmptyCard(
+              icon: CupertinoIcons.location_north,
+              iconColor: NexusColors.publicAccent,
+              iconBackground: NexusColors.broadbandBg,
+              title: 'Ready to track',
+              subtitle:
+                  'Enter an 11-character Order ID or 16-character Account ID above to track progress.',
+            ),
+          ],
+        ],
       ),
     );
   }

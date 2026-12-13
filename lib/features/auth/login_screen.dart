@@ -22,6 +22,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passwordController = TextEditingController(text: 'Nexus-Demo-2026!');
   bool _obscure = true;
   bool _loading = false;
+  NexusRole? _loadingDemoRole;
 
   @override
   void dispose() {
@@ -30,8 +31,9 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  Future<void> _signIn() async {
+  Future<void> _signIn({NexusRole? demoRole}) async {
     if (_loading) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final username = _usernameController.text.trim();
     final password = _passwordController.text;
     if (username.isEmpty || password.isEmpty) {
@@ -39,7 +41,10 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _loadingDemoRole = demoRole;
+    });
     try {
       final session = await NexusScope.read(context).login(username, password);
       if (!mounted) return;
@@ -54,7 +59,10 @@ class _LoginScreenState extends State<LoginScreen> {
       showNexusToast(context, 'Unable to sign in. Please try again.', isError: true);
     } finally {
       if (mounted) {
-        setState(() => _loading = false);
+        setState(() {
+          _loading = false;
+          _loadingDemoRole = null;
+        });
       }
     }
   }
@@ -63,23 +71,39 @@ class _LoginScreenState extends State<LoginScreen> {
     if (_loading) return;
     _usernameController.text = role.demoUsername;
     _passwordController.text = 'Nexus-Demo-2026!';
-    await _signIn();
+    await _signIn(demoRole: role);
   }
+
+  String _demoRoleSubtitle(NexusRole role) => switch (role) {
+        NexusRole.customer => 'Orders & bills',
+        NexusRole.retail => 'Store orders',
+        NexusRole.technical => 'Survey & install',
+        NexusRole.techLead => 'Review & activate',
+        NexusRole.billing => 'Invoices & cash',
+        NexusRole.admin => 'Catalog & users',
+        NexusRole.public => 'Public access',
+      };
 
   @override
   Widget build(BuildContext context) {
     final demoRoles = NexusRole.values.where((r) => r != NexusRole.public).toList();
 
-    return Scaffold(
-      backgroundColor: NexusColors.canvas,
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(CupertinoIcons.back),
-          onPressed: () => context.canPop() ? context.pop() : context.go('/public/home'),
+    return PopScope(
+      canPop: !_loading,
+      child: Scaffold(
+        backgroundColor: NexusColors.canvas,
+        appBar: AppBar(
+          leading: IconButton(
+            icon: const Icon(CupertinoIcons.back),
+            onPressed: _loading
+                ? null
+                : () => context.canPop()
+                    ? context.pop()
+                    : context.go('/public/home'),
+          ),
+          title: const NexusBrandLockup(markSize: 28),
+          centerTitle: true,
         ),
-        title: const NexusBrandLockup(markSize: 28),
-        centerTitle: true,
-      ),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
@@ -92,48 +116,63 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
             const SizedBox(height: 16),
             BentoCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Username', style: NexusTextStyles.caption()),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _usernameController,
-                    enabled: !_loading,
-                    style: NexusTextStyles.monoCode(fontSize: 14),
-                    textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(
-                      hintText: 'customer.demo',
-                      prefixIcon: Icon(CupertinoIcons.person, size: 17),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text('Password', style: NexusTextStyles.caption()),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _passwordController,
-                    enabled: !_loading,
-                    obscureText: _obscure,
-                    onSubmitted: (_) => _signIn(),
-                    decoration: InputDecoration(
-                      hintText: '••••••••••••',
-                      prefixIcon: const Icon(CupertinoIcons.lock, size: 17),
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          _obscure ? CupertinoIcons.eye : CupertinoIcons.eye_slash,
-                          size: 18,
-                        ),
-                        onPressed: () => setState(() => _obscure = !_obscure),
+              child: AutofillGroup(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Username', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: _usernameController,
+                      enabled: !_loading,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      autofillHints: const [AutofillHints.username],
+                      style: NexusTextStyles.monoCode(fontSize: 14),
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        hintText: 'customer.demo',
+                        prefixIcon: Icon(CupertinoIcons.person, size: 17),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  NexusPrimaryButton(
-                    label: _loading ? 'Signing In...' : 'Sign In to Nexus',
-                    color: NexusColors.publicAccent,
-                    onPressed: _loading ? null : _signIn,
-                  ),
-                ],
+                    const SizedBox(height: 12),
+                    Text('Password', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: _passwordController,
+                      enabled: !_loading,
+                      obscureText: _obscure,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      autofillHints: const [AutofillHints.password],
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _signIn(),
+                      decoration: InputDecoration(
+                        hintText: '••••••••••••',
+                        prefixIcon: const Icon(CupertinoIcons.lock, size: 17),
+                        suffixIcon: IconButton(
+                          tooltip: _obscure ? 'Show password' : 'Hide password',
+                          icon: Icon(
+                            _obscure
+                                ? CupertinoIcons.eye
+                                : CupertinoIcons.eye_slash,
+                            size: 18,
+                          ),
+                          onPressed: () => setState(() => _obscure = !_obscure),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    NexusPrimaryButton(
+                      label: _loading && _loadingDemoRole == null
+                          ? 'Signing In...'
+                          : 'Sign In to Nexus',
+                      isLoading: _loading && _loadingDemoRole == null,
+                      color: NexusColors.publicAccent,
+                      onPressed: _loading ? null : _signIn,
+                    ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 16),
@@ -151,31 +190,31 @@ class _LoginScreenState extends State<LoginScreen> {
                     style: NexusTextStyles.caption(),
                   ),
                   const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final role in demoRoles)
-                        ActionChip(
-                          avatar: CircleAvatar(
-                            backgroundColor: role.accent,
-                            radius: 4.5,
-                          ),
-                          label: Text(
-                            role.label,
-                            style: NexusTextStyles.caption(
-                              color: NexusColors.textPrimary,
-                            ),
-                          ),
-                          backgroundColor: role.accent.withValues(alpha: 0.09),
-                          side: BorderSide(
-                            color: role.accent.withValues(alpha: 0.24),
-                          ),
-                          shape: const StadiumBorder(),
-                          onPressed: _loading ? null : () => _signInAsDemo(role),
-                        ),
-                    ],
-                  ),
+                  for (var row = 0; row < demoRoles.length; row += 2) ...[
+                    if (row > 0) const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        for (var col = 0; col < 2; col++) ...[
+                          if (col > 0) const SizedBox(width: 10),
+                          if (row + col < demoRoles.length)
+                            Expanded(
+                              child: _DemoRoleGridTile(
+                                role: demoRoles[row + col],
+                                subtitle:
+                                    _demoRoleSubtitle(demoRoles[row + col]),
+                                isLoading:
+                                    _loadingDemoRole == demoRoles[row + col],
+                                enabled: !_loading,
+                                onTap: () =>
+                                    _signInAsDemo(demoRoles[row + col]),
+                              ),
+                            )
+                          else
+                            const Expanded(child: SizedBox.shrink()),
+                        ],
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -183,10 +222,94 @@ class _LoginScreenState extends State<LoginScreen> {
             Center(
               child: TextButton(
                 onPressed: _loading ? null : () => context.push('/auth/register'),
-                child: const Text('New Customer? Create Self-Service Account'),
+                child: const Text('New customer? Create an account'),
               ),
             ),
           ],
+        ),
+      ),
+      ),
+    );
+  }
+}
+
+class _DemoRoleGridTile extends StatelessWidget {
+  const _DemoRoleGridTile({
+    required this.role,
+    required this.subtitle,
+    required this.isLoading,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final NexusRole role;
+  final String subtitle;
+  final bool isLoading;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final readable = NexusColors.readableAccent(role.accent);
+    return Material(
+      color: role.accent.withValues(alpha: 0.08),
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: isLoading
+                  ? readable
+                  : role.accent.withValues(alpha: 0.24),
+              width: isLoading ? 1.2 : 0.85,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: readable,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      role.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: NexusTextStyles.bodyMedium(
+                        color: NexusColors.textPrimary,
+                      ).copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  if (isLoading) ...[
+                    const SizedBox(width: 6),
+                    const CupertinoActivityIndicator(radius: 7.5),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: NexusTextStyles.caption(
+                  color: NexusColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

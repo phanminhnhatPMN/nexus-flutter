@@ -84,8 +84,8 @@ Trong màn hình **Sign In** (bấm biểu tượng tài khoản góc trên ph�
 
 | Vai trò | Username | Chức năng chính trên Mobile |
 | :--- | :--- | :--- |
-| **Customer** | `customer.demo` | Tổng quan kết nối, đặt dịch vụ mới, theo dõi 8 bước, đánh giá sao, xem & thanh toán hóa đơn |
-| **Retail** | `retail.demo` | Quản lý/sửa khách hàng, tạo đơn walk-in 1 chạm (`Create Order`), duyệt yêu cầu online (`Requests`), nộp cọc đợt 1 & phụ phí đợt 2, thu cước tại quầy |
+| **Customer** | `customer.demo` | Tổng quan kết nối, theo dõi đơn dịch vụ 8 bước, đánh giá sao, xem & thanh toán hóa đơn |
+| **Retail** | `retail.demo` | Quản lý/sửa khách hàng, tạo & xác nhận đơn hàng tại quầy 1 chạm (`Create Order` — vai trò duy nhất tạo đơn), nộp cọc đợt 1 & phụ phí đợt 2, thu cước tại quầy |
 | **Technical** | `technical.demo` | Khảo sát hiện trường (chụp ảnh chứng từ, vật tư phát sinh), lắp đặt & nghiệm thu, quản lý vòng đời đường dây (Suspend / Reactivate / Terminate / Overdue) |
 | **Tech-Lead** | `techlead.demo` | Duyệt khảo sát & chốt giá vật tư (+12.24% thuế), duyệt nghiệm thu & kích hoạt mã tài khoản 16 ký tự (hoặc yêu cầu Rework), quản lý đường dây |
 | **Billing** | `billing.demo` | Xác nhận/từ chối cọc đợt 1 & phụ phí đợt 2, xuất hóa đơn theo kỳ (`Generate Bill`), thu cước (`Cash`/`Bank Transfer`/`Card`/`Cheque`), hoàn cọc & hoàn phụ phí |
@@ -142,7 +142,7 @@ lib/
 │   ├── splash/                       # Android 12+ animated splash
 │   ├── public/ & auth/               # Home, Plans, Public Track, Sign In, Register
 │   ├── customer/                     # Overview, Orders, Bills
-│   ├── retail/                       # Customers, Orders (1-step walk-in), Collections
+│   ├── retail/                       # Customers, Orders (1-step store orders), Collections
 │   ├── technical/ & techlead/        # Survey, Install, Review & Price, Activate, Lifecycle
 │   ├── billing/                      # Accounts, Confirmations, Deposits & Refunds
 │   ├── admin/                        # Read-only Executive Overview, Catalog, Directory

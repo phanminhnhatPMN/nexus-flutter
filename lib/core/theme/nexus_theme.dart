@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 /// Color tokens for Nexus Apple Light Bento + Liquid Glass (Light Mode only).
@@ -20,7 +21,7 @@ abstract final class NexusColors {
   // Typography
   static const Color textPrimary = Color(0xFF1C1C1E);
   static const Color textSecondary = Color(0xFF636366);
-  static const Color textTertiary = Color(0xFF7C7C82);
+  static const Color textTertiary = Color(0xFF68686E);
 
   // Role accents
   static const Color publicAccent = Color(0xFF007AFF);
@@ -29,12 +30,23 @@ abstract final class NexusColors {
   static const Color customerAccentBright = Color(0xFF34C759);
   static const Color retailAccent = Color(0xFFFF9500);
   static const Color retailAccentText = Color(0xFFC26D00);
+  static const Color retailButtonBg = Color(0xFFB85D00);
   static const Color technicalAccent = Color(0xFF00A8C6);
+  static const Color technicalButtonBg = Color(0xFF007F96);
   static const Color techLeadAccent = Color(0xFF5856D6);
   static const Color billingAccent = Color(0xFFAF52DE);
 
-  static Color readableAccent(Color c) =>
-      c == retailAccent ? retailAccentText : c;
+  static Color readableAccent(Color c) {
+    if (c == retailAccent) return retailAccentText;
+    if (c == technicalAccent) return technicalButtonBg;
+    return c;
+  }
+
+  static Color buttonFill(Color c) {
+    if (c == retailAccent) return retailButtonBg;
+    if (c == technicalAccent) return technicalButtonBg;
+    return c;
+  }
 
   // Service types
   static const Color broadbandText = Color(0xFF007AFF);
@@ -271,6 +283,7 @@ ThemeData buildNexusLightTheme() {
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       scrolledUnderElevation: 0,
+      systemOverlayStyle: SystemUiOverlayStyle.dark,
       foregroundColor: NexusColors.textPrimary,
       titleTextStyle: NexusTextStyles.sectionTitle(),
     ),

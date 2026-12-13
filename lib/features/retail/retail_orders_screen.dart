@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/network/nexus_api_client.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
@@ -11,7 +12,7 @@ import 'package:app_nexus_service/core/widgets/page_header.dart';
 import 'package:app_nexus_service/core/widgets/status_pill.dart';
 import 'package:app_nexus_service/features/shared/order_detail_sheet.dart';
 
-/// Retail Orders & Customer Requests screen: 1-step walk-in order creation, online request confirmation, stage payments, and cancellation.
+/// Retail Orders screen: 1-step store order creation, fallback request confirmation, stage payments, and cancellation.
 class RetailOrdersScreen extends StatefulWidget {
   const RetailOrdersScreen({super.key});
 
@@ -20,6 +21,9 @@ class RetailOrdersScreen extends StatefulWidget {
 }
 
 class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
+  final _searchCtrl = TextEditingController();
+  String _query = '';
+  String _statusFilter = 'all'; // 'all' | 'action' | 'active' | 'closed'
   String _tab = 'orders';
   bool _loading = false;
   bool _hasLoaded = false;
@@ -27,6 +31,12 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
   String? _autoConfirmWarning;
   int _loadSeq = 0;
   int? _confirmingRequestId;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
 
   bool _initialized = false;
   int _lastDataVersion = -1;
@@ -129,14 +139,20 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
       }
       if (!mounted || seq != _loadSeq) return;
 
+      final loadedRequests = results[0] as List<ServiceRequestModel>;
       setState(() {
-        _requests = results[0] as List<ServiceRequestModel>;
+        _requests = loadedRequests;
         _orders = orders;
         _pendingFinalWorkflows = workflowsMap;
         _customers = results[2] as List<CustomerModel>;
         _plans = results[3] as List<ServicePlanModel>;
         _equipment = results[4] as List<PublicEquipmentModel>;
         _cities = results[5] as List<CityModel>;
+        if (loadedRequests.isEmpty &&
+            _autoConfirmWarning == null &&
+            _tab == 'requests') {
+          _tab = 'orders';
+        }
         _loading = false;
         _hasLoaded = true;
         _error = null;
@@ -210,6 +226,34 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final showRequestsTab =
+        _requests.isNotEmpty || _autoConfirmWarning != null;
+    final effectiveTab = showRequestsTab ? _tab : 'orders';
+    final needle = _query.trim().toLowerCase();
+    final filteredOrders = _orders.where((o) {
+      final extraDue = roundUsd(
+        (o.additionalChargeTotal - o.additionalChargePaid)
+            .clamp(0.0, double.infinity),
+      );
+      final matchesFilter = switch (_statusFilter) {
+        'action' => o.status == 'Pending' ||
+            (o.status == 'PendingFinalBilling' &&
+                extraDue > 0 &&
+                !o.hasPendingStage2Payment &&
+                _pendingFinalWorkflows[o.code]?.pendingStage2Payment == null),
+        'active' => o.status != 'Cancelled' && o.status != 'NotFeasible',
+        'closed' => o.status == 'Cancelled' || o.status == 'NotFeasible',
+        _ => true,
+      };
+      if (!matchesFilter) return false;
+      if (needle.isEmpty) return true;
+      return o.code.toLowerCase().contains(needle) ||
+          o.customerName.toLowerCase().contains(needle) ||
+          o.planName.toLowerCase().contains(needle) ||
+          (o.accountId?.toLowerCase().contains(needle) ?? false) ||
+          _cityLabel(o.cityCode).toLowerCase().contains(needle);
+    }).toList();
+
     return RefreshIndicator(
       color: NexusColors.retailAccent,
       onRefresh: _load,
@@ -217,25 +261,100 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
         children: [
           NexusPageHeader(
             title: 'Orders',
-            subtitle: 'Walk-in orders & customer requests',
+            subtitle: 'Create & manage store orders',
             role: NexusRole.retail,
             trailingAction: NexusHeaderActionPill(
               label: 'New Order',
               icon: CupertinoIcons.plus,
               color: NexusColors.retailAccent,
-              onPressed: _showCreateOrderSheet,
+              onPressed: _hasLoaded ? _showCreateOrderSheet : null,
             ),
           ),
-          NexusSegmentedPill<String>(
-            values: const ['orders', 'requests'],
-            selected: _tab,
-            accentColor: NexusColors.retailAccentText,
-            labelBuilder: (v) => v == 'orders'
-                ? 'Orders (${_orders.length})'
-                : 'Requests (${_requests.length})',
-            onChanged: (v) => setState(() => _tab = v),
-          ),
-          const SizedBox(height: 14),
+          if (showRequestsTab) ...[
+            NexusSegmentedPill<String>(
+              values: const ['orders', 'requests'],
+              selected: effectiveTab,
+              accentColor: NexusColors.retailAccentText,
+              labelBuilder: (v) => v == 'orders'
+                  ? 'Orders (${_orders.length})'
+                  : 'Requests (${_requests.length})',
+              onChanged: (v) => setState(() => _tab = v),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (effectiveTab == 'orders') ...[
+            BentoCard(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+              child: TextField(
+                controller: _searchCtrl,
+                textInputAction: TextInputAction.search,
+                onChanged: (v) => setState(() => _query = v),
+                decoration: InputDecoration(
+                  filled: false,
+                  fillColor: Colors.transparent,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                  hintText: 'Search order ID, customer, or plan...',
+                  prefixIcon: const Icon(CupertinoIcons.search, size: 18),
+                  suffixIcon: _query.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(
+                            CupertinoIcons.clear_circled_solid,
+                            size: 18,
+                          ),
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            setState(() => _query = '');
+                          },
+                        )
+                      : null,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final chip in const [
+                    ('all', 'All'),
+                    ('action', 'Action Needed'),
+                    ('active', 'Active'),
+                    ('closed', 'Closed'),
+                  ]) ...[
+                    ChoiceChip(
+                      label: Text(chip.$2),
+                      selected: _statusFilter == chip.$1,
+                      showCheckmark: false,
+                      shape: const StadiumBorder(),
+                      selectedColor: NexusColors.warningBg,
+                      side: BorderSide(
+                        color: _statusFilter == chip.$1
+                            ? NexusColors.retailAccentText
+                                .withValues(alpha: 0.45)
+                            : NexusColors.borderSubtle,
+                        width: _statusFilter == chip.$1 ? 1.2 : 0.8,
+                      ),
+                      labelStyle: NexusTextStyles.caption(
+                        color: _statusFilter == chip.$1
+                            ? NexusColors.retailAccentText
+                            : NexusColors.textPrimary,
+                      ).copyWith(fontWeight: FontWeight.w600),
+                      onSelected: (_) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _statusFilter = chip.$1);
+                      },
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ] else if (showRequestsTab)
+            const SizedBox(height: 2),
           if (_autoConfirmWarning != null) ...[
             BentoCard(
               backgroundColor: NexusColors.warningBg,
@@ -276,8 +395,12 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
                   IconButton(
                     tooltip: 'Dismiss',
                     visualDensity: VisualDensity.compact,
-                    onPressed: () =>
-                        setState(() => _autoConfirmWarning = null),
+                    onPressed: () => setState(() {
+                      _autoConfirmWarning = null;
+                      if (_requests.isEmpty && _tab == 'requests') {
+                        _tab = 'orders';
+                      }
+                    }),
                     icon: const Icon(
                       CupertinoIcons.xmark,
                       size: 16,
@@ -297,15 +420,15 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
               message: _error!,
               onRetry: _load,
             )
-          else if (_tab == 'requests') ...[
+          else if (effectiveTab == 'requests') ...[
             if (_requests.isEmpty)
               const BentoEmptyCard(
                 icon: CupertinoIcons.tray,
                 iconColor: NexusColors.retailAccentText,
                 iconBackground: NexusColors.warningBg,
-                title: 'No pending requests',
+                title: 'No unconfirmed requests',
                 subtitle:
-                    'Online customer requests appear here for confirmation; walk-in orders created here are confirmed immediately.',
+                    'No unconfirmed requests waiting. New store orders are confirmed automatically.',
               )
             else
               for (final req in _requests) ...[
@@ -324,10 +447,29 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
                 iconColor: NexusColors.retailAccentText,
                 iconBackground: NexusColors.warningBg,
                 title: 'No confirmed orders yet',
-                subtitle: 'Tap + New Order to create a walk-in order.',
+                subtitle: 'Tap + New Order to create a store order.',
+              )
+            else if (filteredOrders.isEmpty)
+              BentoEmptyCard(
+                icon: CupertinoIcons.bag,
+                iconColor: NexusColors.retailAccentText,
+                iconBackground: NexusColors.warningBg,
+                title: 'No matching orders',
+                subtitle: 'Try clearing the search query or filter.',
+                action: NexusSecondaryButton(
+                  label: 'Reset Filters',
+                  compact: true,
+                  onPressed: () {
+                    _searchCtrl.clear();
+                    setState(() {
+                      _query = '';
+                      _statusFilter = 'all';
+                    });
+                  },
+                ),
               )
             else
-              for (final order in _orders) ...[
+              for (final order in filteredOrders) ...[
                 _OrderCard(
                   order: order,
                   workflow: _pendingFinalWorkflows[order.code],
@@ -370,7 +512,7 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
     showNexusBottomSheet<void>(
       context,
       title: 'Create Service Order',
-      subtitle: 'Create and confirm a walk-in order in one step',
+      subtitle: 'Create and confirm a store order in one step',
       child: _CreateOrderSheet(
         customers: activeCustomers,
         plans: activePlans,
@@ -467,7 +609,7 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
       subtitle:
           '${order.customerName} · ${friendlyOrderStatusLabel(order.status)}',
       child: _CancelOrderSheet(
-        orderCode: order.code,
+        order: order,
         onCancelled: () async {
           if (!mounted) {
             controller.notifyDataChanged();
@@ -661,8 +803,7 @@ class _CreateOrderSheetState extends State<_CreateOrderSheet> {
                         },
                 ),
                 const SizedBox(height: 12),
-                Text('Preferred Modem / Router',
-                    style: NexusTextStyles.caption()),
+                Text('Preferred Equipment', style: NexusTextStyles.caption()),
                 const SizedBox(height: 6),
                 DropdownButtonFormField<int?>(
                   initialValue: _selectedProductId,
@@ -753,7 +894,7 @@ class _CreateOrderSheetState extends State<_CreateOrderSheet> {
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 6),
                         child: Text(
-                          '$_lines line(s)',
+                          formatLineCount(_lines),
                           style: NexusTextStyles.monoCode(fontSize: 15),
                         ),
                       ),
@@ -771,28 +912,37 @@ class _CreateOrderSheetState extends State<_CreateOrderSheet> {
                   spacing: 6,
                   runSpacing: 6,
                   children: [
-                    for (final preset in const [1, 10, 15, 25, 51])
+                    for (final preset in const [
+                      (1, '1'),
+                      (10, '10 · 25%'),
+                      (15, '15 · 50%'),
+                      (25, '25 · 75%'),
+                      (51, '51 · 100%'),
+                    ])
                       ChoiceChip(
-                        label: Text('$preset'),
-                        selected: _lines == preset,
+                        label: Text(preset.$2),
+                        selected: _lines == preset.$1,
                         showCheckmark: false,
                         shape: const StadiumBorder(),
                         selectedColor: NexusColors.warningBg,
                         side: BorderSide(
-                          color: _lines == preset
+                          color: _lines == preset.$1
                               ? NexusColors.retailAccentText
                                   .withValues(alpha: 0.45)
                               : NexusColors.borderSubtle,
-                          width: _lines == preset ? 1.2 : 0.8,
+                          width: _lines == preset.$1 ? 1.2 : 0.8,
                         ),
                         labelStyle: NexusTextStyles.caption(
-                          color: _lines == preset
+                          color: _lines == preset.$1
                               ? NexusColors.retailAccentText
                               : NexusColors.textPrimary,
                         ).copyWith(fontWeight: FontWeight.w600),
                         onSelected: _submitting
                             ? null
-                            : (_) => setState(() => _lines = preset),
+                            : (_) {
+                                HapticFeedback.selectionClick();
+                                setState(() => _lines = preset.$1);
+                              },
                       ),
                   ],
                 ),
@@ -806,14 +956,16 @@ class _CreateOrderSheetState extends State<_CreateOrderSheet> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('ESTIMATED BULK DEPOSIT QUOTE',
+                Text('ESTIMATED SECURITY DEPOSIT',
                     style: NexusTextStyles.eyebrow()),
                 const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
                       child: Text(
-                        'Gross ${formatUsd(grossDeposit)} · $waiverPct% Waiver',
+                        waiverPct > 0
+                            ? 'Gross ${formatUsd(grossDeposit)} · $waiverPct% Bulk Waiver'
+                            : 'Standard security deposit',
                         style: NexusTextStyles.caption(),
                       ),
                     ),
@@ -827,6 +979,11 @@ class _CreateOrderSheetState extends State<_CreateOrderSheet> {
                     ),
                   ],
                 ),
+                const Divider(height: 16),
+                _BreakdownLine(
+                  'Plan Monthly Fee (${formatLineCount(_lines)})',
+                  formatUsd(roundUsd(_selectedPlan.price * _lines)),
+                ),
               ],
             ),
           ),
@@ -834,6 +991,7 @@ class _CreateOrderSheetState extends State<_CreateOrderSheet> {
           NexusPrimaryButton(
             label: _submitting ? 'Creating Order...' : 'Create Order',
             color: NexusColors.retailAccent,
+            isLoading: _submitting,
             onPressed: _submitting ? null : _submit,
           ),
         ],
@@ -903,9 +1061,10 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  Future<void> _submitDeposit() async {
     if (_submitting) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final repo = NexusScope.read(context).repository;
     setState(() => _submitting = true);
     try {
@@ -977,33 +1136,23 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
                   if (!_isWaived) ...[
                     Text('Payment Method', style: NexusTextStyles.caption()),
                     const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
+                    Column(
                       children: [
-                        for (final m in _methods)
-                          ChoiceChip(
-                            label: Text(m.$2),
-                            selected: _method == m.$1,
-                            showCheckmark: false,
-                            shape: const StadiumBorder(),
-                            selectedColor: NexusColors.warningBg,
-                            side: BorderSide(
-                              color: _method == m.$1
-                                  ? NexusColors.retailAccentText
-                                      .withValues(alpha: 0.45)
-                                  : NexusColors.borderSubtle,
-                              width: _method == m.$1 ? 1.2 : 0.8,
-                            ),
-                            labelStyle: NexusTextStyles.caption(
-                              color: _method == m.$1
-                                  ? NexusColors.retailAccentText
-                                  : NexusColors.textPrimary,
-                            ).copyWith(fontWeight: FontWeight.w600),
-                            onSelected: _submitting
-                                ? null
-                                : (_) => setState(() => _method = m.$1),
-                          ),
+                        Row(
+                          children: [
+                            Expanded(child: _buildMethodChip(_methods[0])),
+                            const SizedBox(width: 8),
+                            Expanded(child: _buildMethodChip(_methods[1])),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(child: _buildMethodChip(_methods[2])),
+                            const SizedBox(width: 8),
+                            Expanded(child: _buildMethodChip(_methods[3])),
+                          ],
+                        ),
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -1040,22 +1189,32 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
                   TextFormField(
                     controller: _refCtrl,
                     enabled: !_submitting,
+                    maxLength: 100,
+                    textInputAction: TextInputAction.next,
                     decoration: InputDecoration(
                       hintText: 'DEP-${widget.order.code}',
+                      counterText: '',
                     ),
-                    validator: (v) => (v == null || v.trim().isEmpty)
-                        ? 'Reference is required'
-                        : null,
+                    validator: (v) {
+                      final trimmed = (v ?? '').trim();
+                      if (trimmed.isEmpty) return 'Reference is required';
+                      if (trimmed.length > 100) return 'Max 100 characters';
+                      return null;
+                    },
                   ),
                   const SizedBox(height: 10),
                   Text('Note (Optional)', style: NexusTextStyles.caption()),
                   const SizedBox(height: 6),
-                  TextField(
+                  TextFormField(
                     controller: _noteCtrl,
                     enabled: !_submitting,
+                    maxLength: 500,
+                    textInputAction: TextInputAction.done,
                     decoration: const InputDecoration(
                       hintText: 'Counter note for Billing review',
+                      counterText: '',
                     ),
+                    onFieldSubmitted: (_) => _submitDeposit(),
                   ),
                 ],
               ),
@@ -1069,11 +1228,47 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
                       : 'Submit ${formatUsd(_requiredDeposit)} (${friendlyMethodLabel(_method)})',
               color: NexusColors.retailAccent,
               icon: CupertinoIcons.checkmark_shield_fill,
-              onPressed: _submitting ? null : _submit,
+              isLoading: _submitting,
+              onPressed: _submitting ? null : _submitDeposit,
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildMethodChip((String, String) method) {
+    final selected = _method == method.$1;
+    return ChoiceChip(
+      label: SizedBox(
+        width: double.infinity,
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(method.$2),
+          ),
+        ),
+      ),
+      selected: selected,
+      showCheckmark: false,
+      shape: const StadiumBorder(),
+      selectedColor: NexusColors.warningBg,
+      side: BorderSide(
+        color: selected
+            ? NexusColors.retailAccentText.withValues(alpha: 0.45)
+            : NexusColors.borderSubtle,
+        width: selected ? 1.2 : 0.8,
+      ),
+      labelStyle: NexusTextStyles.caption(
+        color:
+            selected ? NexusColors.retailAccentText : NexusColors.textPrimary,
+      ).copyWith(fontWeight: FontWeight.w600),
+      onSelected: _submitting
+          ? null
+          : (_) {
+              HapticFeedback.selectionClick();
+              setState(() => _method = method.$1);
+            },
     );
   }
 }
@@ -1126,9 +1321,10 @@ class _SubmitExtraFeeSheetState extends State<_SubmitExtraFeeSheet> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  Future<void> _submitExtraFee() async {
     if (_submitting) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final repo = NexusScope.read(context).repository;
     setState(() => _submitting = true);
     try {
@@ -1200,33 +1396,23 @@ class _SubmitExtraFeeSheetState extends State<_SubmitExtraFeeSheet> {
                 children: [
                   Text('Payment Method', style: NexusTextStyles.caption()),
                   const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                  Column(
                     children: [
-                      for (final m in _methods)
-                        ChoiceChip(
-                          label: Text(m.$2),
-                          selected: _method == m.$1,
-                          showCheckmark: false,
-                          shape: const StadiumBorder(),
-                          selectedColor: NexusColors.warningBg,
-                          side: BorderSide(
-                            color: _method == m.$1
-                                ? NexusColors.retailAccentText
-                                    .withValues(alpha: 0.45)
-                                : NexusColors.borderSubtle,
-                            width: _method == m.$1 ? 1.2 : 0.8,
-                          ),
-                          labelStyle: NexusTextStyles.caption(
-                            color: _method == m.$1
-                                ? NexusColors.retailAccentText
-                                : NexusColors.textPrimary,
-                          ).copyWith(fontWeight: FontWeight.w600),
-                          onSelected: _submitting
-                              ? null
-                              : (_) => setState(() => _method = m.$1),
-                        ),
+                      Row(
+                        children: [
+                          Expanded(child: _buildMethodChip(_methods[0])),
+                          const SizedBox(width: 8),
+                          Expanded(child: _buildMethodChip(_methods[1])),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(child: _buildMethodChip(_methods[2])),
+                          const SizedBox(width: 8),
+                          Expanded(child: _buildMethodChip(_methods[3])),
+                        ],
+                      ),
                     ],
                   ),
                   const SizedBox(height: 12),
@@ -1235,22 +1421,32 @@ class _SubmitExtraFeeSheetState extends State<_SubmitExtraFeeSheet> {
                   TextFormField(
                     controller: _refCtrl,
                     enabled: !_submitting,
+                    maxLength: 100,
+                    textInputAction: TextInputAction.next,
                     decoration: InputDecoration(
                       hintText: 'ADJ-${widget.order.code}',
+                      counterText: '',
                     ),
-                    validator: (v) => (v == null || v.trim().isEmpty)
-                        ? 'Reference is required'
-                        : null,
+                    validator: (v) {
+                      final trimmed = (v ?? '').trim();
+                      if (trimmed.isEmpty) return 'Reference is required';
+                      if (trimmed.length > 100) return 'Max 100 characters';
+                      return null;
+                    },
                   ),
                   const SizedBox(height: 10),
                   Text('Note (Optional)', style: NexusTextStyles.caption()),
                   const SizedBox(height: 6),
-                  TextField(
+                  TextFormField(
                     controller: _noteCtrl,
                     enabled: !_submitting,
+                    maxLength: 500,
+                    textInputAction: TextInputAction.done,
                     decoration: const InputDecoration(
                       hintText: 'Counter note for Billing review',
+                      counterText: '',
                     ),
+                    onFieldSubmitted: (_) => _submitExtraFee(),
                   ),
                 ],
               ),
@@ -1262,22 +1458,58 @@ class _SubmitExtraFeeSheetState extends State<_SubmitExtraFeeSheet> {
                   : 'Submit ${formatUsd(_remaining)} (${friendlyMethodLabel(_method)})',
               color: NexusColors.retailAccent,
               icon: CupertinoIcons.checkmark_shield_fill,
-              onPressed: _submitting ? null : _submit,
+              isLoading: _submitting,
+              onPressed: _submitting ? null : _submitExtraFee,
             ),
           ],
         ),
       ),
     );
   }
+
+  Widget _buildMethodChip((String, String) method) {
+    final selected = _method == method.$1;
+    return ChoiceChip(
+      label: SizedBox(
+        width: double.infinity,
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(method.$2),
+          ),
+        ),
+      ),
+      selected: selected,
+      showCheckmark: false,
+      shape: const StadiumBorder(),
+      selectedColor: NexusColors.warningBg,
+      side: BorderSide(
+        color: selected
+            ? NexusColors.retailAccentText.withValues(alpha: 0.45)
+            : NexusColors.borderSubtle,
+        width: selected ? 1.2 : 0.8,
+      ),
+      labelStyle: NexusTextStyles.caption(
+        color:
+            selected ? NexusColors.retailAccentText : NexusColors.textPrimary,
+      ).copyWith(fontWeight: FontWeight.w600),
+      onSelected: _submitting
+          ? null
+          : (_) {
+              HapticFeedback.selectionClick();
+              setState(() => _method = method.$1);
+            },
+    );
+  }
 }
 
 class _CancelOrderSheet extends StatefulWidget {
   const _CancelOrderSheet({
-    required this.orderCode,
+    required this.order,
     required this.onCancelled,
   });
 
-  final String orderCode;
+  final OrderModel order;
   final Future<void> Function() onCancelled;
 
   @override
@@ -1285,6 +1517,12 @@ class _CancelOrderSheet extends StatefulWidget {
 }
 
 class _CancelOrderSheetState extends State<_CancelOrderSheet> {
+  static const _quickReasons = [
+    'Customer requested',
+    'Duplicate order',
+    'Wrong plan',
+  ];
+
   final _formKey = GlobalKey<FormState>();
   final _reasonCtrl = TextEditingController();
   bool _submitting = false;
@@ -1295,14 +1533,15 @@ class _CancelOrderSheetState extends State<_CancelOrderSheet> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  Future<void> _submitCancel() async {
     if (_submitting) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final repo = NexusScope.read(context).repository;
     setState(() => _submitting = true);
     try {
       await repo.cancelOrder(
-        widget.orderCode,
+        widget.order.code,
         reason: _reasonCtrl.text.trim(),
       );
       if (mounted) {
@@ -1324,6 +1563,11 @@ class _CancelOrderSheetState extends State<_CancelOrderSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final order = widget.order;
+    final heldDeposit = order.depositCollected;
+    final heldExtra = order.additionalChargePaid;
+    final hasHeldFunds = heldDeposit > 0 || heldExtra > 0;
+
     return PopScope(
       canPop: !_submitting,
       child: Form(
@@ -1333,22 +1577,94 @@ class _CancelOrderSheetState extends State<_CancelOrderSheet> {
           children: [
             BentoCard(
               padding: const EdgeInsets.all(14),
+              backgroundColor: NexusColors.dangerBg,
+              borderColor: NexusColors.dangerText.withValues(alpha: 0.25),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(top: 1),
+                    child: Icon(
+                      CupertinoIcons.exclamationmark_triangle_fill,
+                      size: 18,
+                      color: NexusColors.dangerText,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'This action cannot be undone',
+                          style: NexusTextStyles.bodyMedium(
+                            color: NexusColors.dangerText,
+                          ).copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          hasHeldFunds
+                              ? 'Held funds (Deposit ${formatUsd(heldDeposit)}${heldExtra > 0 ? ', Extra Fee ${formatUsd(heldExtra)}' : ''}) will move to Billing for refund.'
+                              : 'Order ${order.code} will be closed permanently.',
+                          style: NexusTextStyles.caption(
+                            color: NexusColors.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            BentoCard(
+              padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Text('Quick Reasons', style: NexusTextStyles.caption()),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final reason in _quickReasons)
+                        ActionChip(
+                          label: Text(reason),
+                          onPressed: _submitting
+                              ? null
+                              : () {
+                                  _reasonCtrl.text = reason;
+                                  setState(() {});
+                                },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
                   Text('Cancellation Reason', style: NexusTextStyles.caption()),
                   const SizedBox(height: 6),
                   TextFormField(
                     controller: _reasonCtrl,
                     enabled: !_submitting,
+                    maxLength: 450,
                     maxLines: 3,
+                    textInputAction: TextInputAction.done,
                     decoration: const InputDecoration(
                       hintText:
                           'Enter customer or operational reason for cancellation',
+                      counterText: '',
                     ),
-                    validator: (v) => (v == null || v.trim().length < 3)
-                        ? 'Please provide a cancellation reason'
-                        : null,
+                    onFieldSubmitted: (_) => _submitCancel(),
+                    validator: (v) {
+                      final trimmed = (v ?? '').trim();
+                      if (trimmed.length < 3) {
+                        return 'Please provide a cancellation reason';
+                      }
+                      if (trimmed.length > 450) {
+                        return 'Max 450 characters';
+                      }
+                      return null;
+                    },
                   ),
                 ],
               ),
@@ -1358,7 +1674,8 @@ class _CancelOrderSheetState extends State<_CancelOrderSheet> {
               label: _submitting ? 'Cancelling...' : 'Confirm Cancellation',
               color: NexusColors.dangerText,
               icon: CupertinoIcons.xmark_circle_fill,
-              onPressed: _submitting ? null : _submit,
+              isLoading: _submitting,
+              onPressed: _submitting ? null : _submitCancel,
             ),
           ],
         ),
@@ -1410,7 +1727,7 @@ class _RequestCard extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  '${req.connectionCount}L · $waiver% waiver',
+                  '${formatLineCount(req.connectionCount)} · $waiver% waiver',
                   style: NexusTextStyles.caption(
                     color: NexusColors.textTertiary,
                   ).copyWith(fontSize: 11),
@@ -1440,18 +1757,17 @@ class _RequestCard extends StatelessWidget {
             Text(
               req.hasNexusLandline
                   ? 'Has Nexus Landline'
-                  : 'No Nexus Landline · Dual check needed',
+                  : 'No Nexus Landline · Landline checked during survey',
               style: NexusTextStyles.caption(color: NexusColors.dialUpText),
             ),
           ],
           const SizedBox(height: 12),
           NexusPrimaryButton(
-            label: confirming
-                ? 'Confirming...'
-                : 'Confirm → Issue ${req.type.code} Order ID',
+            label: confirming ? 'Confirming...' : 'Confirm & Create Order',
             compact: true,
             color: NexusColors.retailAccent,
             icon: CupertinoIcons.checkmark_seal_fill,
+            isLoading: confirming,
             onPressed: confirming ? null : onConfirm,
           ),
         ],
@@ -1512,7 +1828,7 @@ class _OrderCard extends StatelessWidget {
           Text(order.customerName, style: NexusTextStyles.sectionTitle()),
           const SizedBox(height: 4),
           Text(
-            '${order.planName} · ${order.connectionCount} line(s) · $cityLabel (${order.cityCode})',
+            '${order.planName} · ${formatLineCount(order.connectionCount)} · $cityLabel (${order.cityCode})',
             style: NexusTextStyles.caption(),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -1607,8 +1923,9 @@ class _OrderCard extends StatelessWidget {
                   Expanded(
                     flex: 2,
                     child: NexusSecondaryButton(
-                      label: 'Cancel Order',
+                      label: 'Cancel',
                       compact: true,
+                      icon: CupertinoIcons.xmark,
                       foregroundColor: NexusColors.dangerText,
                       onPressed: onCancelOrder,
                     ),
@@ -1629,7 +1946,7 @@ class _OrderCard extends StatelessWidget {
                   Expanded(
                     flex: 3,
                     child: NexusPrimaryButton(
-                      label: 'Submit Extra Fee (${formatUsd(extraRemaining)})',
+                      label: 'Extra Fee · ${formatUsd(extraRemaining)}',
                       compact: true,
                       color: NexusColors.retailAccent,
                       icon: CupertinoIcons.money_dollar_circle_fill,
@@ -1640,8 +1957,9 @@ class _OrderCard extends StatelessWidget {
                   Expanded(
                     flex: 2,
                     child: NexusSecondaryButton(
-                      label: 'Cancel Order',
+                      label: 'Cancel',
                       compact: true,
+                      icon: CupertinoIcons.xmark,
                       foregroundColor: NexusColors.dangerText,
                       onPressed: onCancelOrder,
                     ),
@@ -1650,7 +1968,7 @@ class _OrderCard extends StatelessWidget {
               )
             else if (isFinalBillingWithDue && !hasPendingStage2)
               NexusPrimaryButton(
-                label: 'Submit Extra Fee (${formatUsd(extraRemaining)})',
+                label: 'Extra Fee · ${formatUsd(extraRemaining)}',
                 compact: true,
                 color: NexusColors.retailAccent,
                 icon: CupertinoIcons.money_dollar_circle_fill,
@@ -1660,6 +1978,7 @@ class _OrderCard extends StatelessWidget {
               NexusSecondaryButton(
                 label: 'Cancel Order',
                 compact: true,
+                icon: CupertinoIcons.xmark,
                 foregroundColor: NexusColors.dangerText,
                 onPressed: onCancelOrder,
               ),

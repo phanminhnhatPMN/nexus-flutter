@@ -5,6 +5,7 @@ import 'package:app_nexus_service/core/network/nexus_api_client.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
 import 'package:app_nexus_service/core/theme/nexus_theme.dart';
 import 'package:app_nexus_service/core/widgets/bento_card.dart';
+import 'package:app_nexus_service/core/widgets/liquid_glass_nav_bar.dart';
 import 'package:app_nexus_service/core/widgets/nexus_sheet_helpers.dart';
 import 'package:app_nexus_service/core/widgets/page_header.dart';
 import 'package:app_nexus_service/core/widgets/status_pill.dart';
@@ -20,9 +21,23 @@ class PublicPlansScreen extends StatefulWidget {
 
 class _PublicPlansScreenState extends State<PublicPlansScreen> {
   String _selectedFilter = 'ALL';
+  String? _lastQueryType;
   List<ServicePlanModel> _livePlans = const [];
   bool _loading = true;
   String? _error;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final rawType =
+        GoRouterState.of(context).uri.queryParameters['type']?.trim().toUpperCase();
+    if (rawType != _lastQueryType) {
+      _lastQueryType = rawType;
+      if (rawType == 'B' || rawType == 'D' || rawType == 'T') {
+        _selectedFilter = rawType!;
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -70,14 +85,11 @@ class _PublicPlansScreenState extends State<PublicPlansScreen> {
       return p.type.code == _selectedFilter;
     }).toList();
 
-    return SafeArea(
-      bottom: false,
-      child: RefreshIndicator(
-        onRefresh: _loadPlans,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 114),
-          children: [
+    return RefreshIndicator(
+      color: NexusColors.publicAccent,
+      onRefresh: _loadPlans,
+      child: NexusScrollBody(
+        children: [
             const NexusPageHeader(
               title: 'Plans',
               subtitle: 'Broadband, Dial-Up & Landline',
@@ -125,6 +137,10 @@ class _PublicPlansScreenState extends State<PublicPlansScreen> {
                     ),
                     TextButton(
                       onPressed: _loadPlans,
+                      style: TextButton.styleFrom(
+                        foregroundColor: NexusColors.warningText,
+                        minimumSize: const Size(48, 36),
+                      ),
                       child: const Text('Retry'),
                     ),
                   ],
@@ -225,14 +241,13 @@ class _PublicPlansScreenState extends State<PublicPlansScreen> {
                 ),
                 const SizedBox(height: 12),
               ],
-          ],
-        ),
+        ],
       ),
     );
   }
 
   String _concisePlanSummary(ServicePlanModel plan) {
-    final parts = <String>[plan.validityLabel];
+    final parts = <String>[];
     if (plan.speedKbps != null) {
       parts.add('${plan.speedKbps} Kbps');
     } else if (plan.hoursAllowance != null) {
@@ -245,7 +260,6 @@ class _PublicPlansScreenState extends State<PublicPlansScreen> {
   }
 
   void _showPlanSpecSheet(BuildContext context, ServicePlanModel plan) {
-    final session = NexusScope.read(context).session;
     showNexusBottomSheet<void>(
       context,
       title: plan.name,
@@ -282,20 +296,28 @@ class _PublicPlansScreenState extends State<PublicPlansScreen> {
             ),
           ),
           const SizedBox(height: 14),
-          NexusPrimaryButton(
-            label: session.nexusRole == NexusRole.customer
-                ? 'Request in Customer Portal'
-                : 'Sign In / Visit Retail to Order',
-            color: NexusColors.publicAccent,
-            icon: CupertinoIcons.person_badge_plus,
-            onPressed: () {
-              Navigator.of(context, rootNavigator: true).pop();
-              if (session.nexusRole == NexusRole.customer) {
-                context.go('/customer/orders');
-              } else {
-                context.push('/auth/login');
-              }
-            },
+          BentoCard(
+            padding: const EdgeInsets.all(14),
+            backgroundColor: NexusColors.infoBg,
+            borderColor: NexusColors.publicAccent.withValues(alpha: 0.24),
+            child: Row(
+              children: [
+                const Icon(
+                  CupertinoIcons.building_2_fill,
+                  size: 18,
+                  color: NexusColors.publicAccent,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Visit a Nexus retail store to subscribe to this plan.',
+                    style: NexusTextStyles.caption(
+                      color: NexusColors.infoText,
+                    ).copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),

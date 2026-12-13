@@ -219,7 +219,7 @@ class _RetailCollectionsScreenState extends State<RetailCollectionsScreen> {
                           style: NexusTextStyles.sectionTitle()),
                       const SizedBox(height: 2),
                       Text(
-                        '${account.planName} · ${account.connectionCount}L',
+                        '${account.planName} · ${formatLineCount(account.connectionCount)}',
                         style: NexusTextStyles.caption(),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -255,7 +255,7 @@ class _RetailCollectionsScreenState extends State<RetailCollectionsScreen> {
                 iconColor: NexusColors.retailAccentText,
                 iconBackground: NexusColors.warningBg,
                 title: 'No deposits awaiting action',
-                subtitle: 'Open Stage 1 or legacy deposits will appear here.',
+                subtitle: 'Open security deposits will appear here.',
               )
             else
               for (final dep in depositDisplayList) ...[
@@ -279,16 +279,16 @@ class _DepositReadOnlyCard extends StatelessWidget {
     final String note;
     final Color noteColor;
     if (dep.needsReconciliation) {
-      note = 'Reconcile legacy deposit in Web Portal';
+      note = 'Requires review in Web Portal';
       noteColor = NexusColors.warningText;
     } else if (dep.orderStatus == 'Pending') {
-      note = 'Submit Stage 1 deposit from Retail Orders';
+      note = 'Submit security deposit from Retail Orders';
       noteColor = NexusColors.textSecondary;
     } else if (dep.orderStatus == 'PendingInitialBilling') {
-      note = 'Awaiting Billing confirmation in Confirm tab';
+      note = 'Waiting for Billing confirmation in Confirm tab';
       noteColor = NexusColors.textSecondary;
     } else if (dep.orderStatus == 'Feasible' && dep.remainingToCollect > 0) {
-      note = 'Billing records legacy deposit receipts and refunds';
+      note = 'Billing records security deposit receipts and refunds';
       noteColor = NexusColors.textSecondary;
     } else {
       note = 'No deposit action needed';
@@ -320,7 +320,7 @@ class _DepositReadOnlyCard extends StatelessWidget {
           Text(dep.customerName, style: NexusTextStyles.sectionTitle()),
           const SizedBox(height: 4),
           Text(
-            'Order ${dep.orderCode} (${friendlyOrderStatusLabel(dep.orderStatus)}) · ${dep.connectionCount} lines · ${dep.bulkDiscountPercent}% waiver',
+            'Order ${dep.orderCode} (${friendlyOrderStatusLabel(dep.orderStatus)}) · ${formatLineCount(dep.connectionCount)} · ${dep.bulkDiscountPercent}% waiver',
             style: NexusTextStyles.caption(),
           ),
           const SizedBox(height: 10),

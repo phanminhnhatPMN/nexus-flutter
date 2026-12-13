@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
@@ -26,7 +28,11 @@ class TechnicalLifecycleScreen extends StatefulWidget {
 class _TechnicalLifecycleScreenState extends State<TechnicalLifecycleScreen> {
   String _filter = 'ALL';
   bool _overdueOnly = false;
+  final _searchController = TextEditingController();
+  Timer? _searchDebounce;
+  String _query = '';
   List<ConnectionModel> _connections = const [];
+  Map<String, String> _cityNames = const {};
   bool _loading = true;
   bool _refreshingFilter = false;
   String? _error;
@@ -39,6 +45,39 @@ class _TechnicalLifecycleScreenState extends State<TechnicalLifecycleScreen> {
   Color get _accent => widget.role.accent;
 
   @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _onSearchChanged(String value) {
+    final normalized = value.length > 120 ? value.substring(0, 120) : value;
+    setState(() => _query = normalized);
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) _loadConnections(fromFilterToggle: true);
+    });
+  }
+
+  void _resetFilters() {
+    _searchDebounce?.cancel();
+    _searchController.clear();
+    setState(() {
+      _filter = 'ALL';
+      _overdueOnly = false;
+      _query = '';
+    });
+    _loadConnections(fromFilterToggle: true);
+  }
+
+  String _resolveCityName(String cityCode) {
+    final live = _cityNames[cityCode];
+    if (live != null && live.isNotEmpty) return live;
+    return 'City $cityCode';
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final controller = NexusScope.of(context);
@@ -49,11 +88,19 @@ class _TechnicalLifecycleScreenState extends State<TechnicalLifecycleScreen> {
       _lastUsername = username;
       _lastDataVersion = version;
       _loadSeq++;
-      if (_connections.isNotEmpty || _loading || _error != null) {
+      _searchDebounce?.cancel();
+      if (_connections.isNotEmpty ||
+          _cityNames.isNotEmpty ||
+          _loading ||
+          _error != null ||
+          _query.isNotEmpty) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
+          _searchController.clear();
           setState(() {
             _connections = const [];
+            _cityNames = const {};
+            _query = '';
             _loading = false;
             _refreshingFilter = false;
             _error = null;
@@ -73,8 +120,12 @@ class _TechnicalLifecycleScreenState extends State<TechnicalLifecycleScreen> {
           _scheduledLoad = false;
           if (!mounted) return;
           if (userChanged) {
+            _searchDebounce?.cancel();
+            _searchController.clear();
             setState(() {
               _connections = const [];
+              _cityNames = const {};
+              _query = '';
               _loading = true;
               _error = null;
             });
@@ -92,21 +143,45 @@ class _TechnicalLifecycleScreenState extends State<TechnicalLifecycleScreen> {
     }
     final seq = ++_loadSeq;
     if (mounted) {
-      if ((_connections.isEmpty || _error != null) && !_loading) {
+      if ((_connections.isEmpty || _error != null) &&
+          !_loading &&
+          !fromFilterToggle) {
         setState(() {
           _loading = true;
           _error = null;
         });
       } else if (fromFilterToggle) {
-        setState(() => _refreshingFilter = true);
+        setState(() {
+          _refreshingFilter = true;
+          _error = null;
+        });
       }
     }
     try {
       final repo = controller.repository;
-      final list = await repo.listConnections(overdueOnly: _overdueOnly);
+      final trimmedQuery = _query.trim();
+      final cappedQuery = trimmedQuery.length > 120
+          ? trimmedQuery.substring(0, 120)
+          : trimmedQuery;
+      final results = await Future.wait([
+        repo.listConnections(
+          overdueOnly: _overdueOnly,
+          status: _filter == 'ALL' ? null : _filter,
+          query: cappedQuery.isEmpty ? null : cappedQuery,
+        ),
+        if (_cityNames.isEmpty)
+          repo.listCities().catchError((_) => const <CityModel>[])
+        else
+          Future.value(const <CityModel>[]),
+      ]);
       if (!mounted || seq != _loadSeq) return;
+      final list = results[0] as List<ConnectionModel>;
+      final cities = results[1] as List<CityModel>;
       setState(() {
         _connections = list;
+        if (cities.isNotEmpty) {
+          _cityNames = {for (final c in cities) c.code: c.name};
+        }
         _loading = false;
         _refreshingFilter = false;
         _error = null;
@@ -217,16 +292,59 @@ class _TechnicalLifecycleScreenState extends State<TechnicalLifecycleScreen> {
       if (_filter == 'ALL') return true;
       return c.status == _filter;
     }).toList();
+    final trimmedQuery = _query.trim();
+    final hasActiveFilter =
+        _filter != 'ALL' || _overdueOnly || trimmedQuery.isNotEmpty;
 
     return WorkflowRefreshScrollBody(
       onRefresh: _loadConnections,
       accentColor: _accent,
       children: [
         NexusPageHeader(
-          title: widget.role == NexusRole.techLead ? 'Lines' : 'Lifecycle',
+          title: 'Lines',
           subtitle: 'Suspend, Reactivate & Terminate Connections',
           role: widget.role,
         ),
+        BentoCard(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+          child: TextField(
+            controller: _searchController,
+            maxLength: 120,
+            textInputAction: TextInputAction.search,
+            onChanged: _onSearchChanged,
+            onSubmitted: (_) {
+              FocusManager.instance.primaryFocus?.unfocus();
+              _searchDebounce?.cancel();
+              _loadConnections(fromFilterToggle: true);
+            },
+            decoration: InputDecoration(
+              filled: false,
+              fillColor: Colors.transparent,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              counterText: '',
+              contentPadding: const EdgeInsets.symmetric(vertical: 12),
+              hintText: 'Search account, order, customer, city...',
+              prefixIcon: const Icon(CupertinoIcons.search, size: 18),
+              suffixIcon: _query.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(
+                        CupertinoIcons.clear_circled_solid,
+                        size: 18,
+                      ),
+                      onPressed: () {
+                        _searchController.clear();
+                        setState(() => _query = '');
+                        _searchDebounce?.cancel();
+                        _loadConnections(fromFilterToggle: true);
+                      },
+                    )
+                  : null,
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
         NexusSegmentedPill<String>(
           values: const [
             'ALL',
@@ -239,10 +357,14 @@ class _TechnicalLifecycleScreenState extends State<TechnicalLifecycleScreen> {
           labelBuilder: (v) => switch (v) {
             'ALL' => 'All',
             'Active' => 'Active',
-            'TemporarilyInactive' => 'Temp Off',
+            'TemporarilyInactive' => 'Suspended',
             _ => 'Closed',
           },
-          onChanged: (v) => setState(() => _filter = v),
+          onChanged: (v) {
+            if (v == _filter) return;
+            setState(() => _filter = v);
+            _loadConnections(fromFilterToggle: true);
+          },
         ),
         const SizedBox(height: 10),
         Row(
@@ -254,8 +376,8 @@ class _TechnicalLifecycleScreenState extends State<TechnicalLifecycleScreen> {
               backgroundColor: NexusColors.surface,
               selectedColor: NexusColors.dangerBg,
               checkmarkColor: NexusColors.dangerText,
-              visualDensity: VisualDensity.compact,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              materialTapTargetSize: MaterialTapTargetSize.padded,
               side: BorderSide(
                 color: _overdueOnly
                     ? NexusColors.dangerText.withValues(alpha: 0.45)
@@ -295,12 +417,24 @@ class _TechnicalLifecycleScreenState extends State<TechnicalLifecycleScreen> {
         else if (items.isEmpty)
           BentoEmptyCard(
             icon: CupertinoIcons.antenna_radiowaves_left_right,
-            iconColor: _accent,
+            iconColor: NexusColors.readableAccent(_accent),
             iconBackground: _accent.withValues(alpha: 0.12),
-            title: _overdueOnly
-                ? 'No overdue connections match this filter.'
-                : 'No connections match this filter.',
-            subtitle: 'Try another lifecycle tab or clear the overdue filter.',
+            title: trimmedQuery.isNotEmpty
+                ? 'No matching connections'
+                : (_overdueOnly
+                    ? 'No overdue connections match this filter.'
+                    : 'No connections match this filter.'),
+            subtitle: trimmedQuery.isNotEmpty
+                ? 'No connections match "$trimmedQuery".'
+                : 'Try another status tab or clear the overdue filter.',
+            action: hasActiveFilter
+                ? NexusSecondaryButton(
+                    label: 'Reset Filters',
+                    compact: true,
+                    foregroundColor: _accent,
+                    onPressed: _resetFilters,
+                  )
+                : null,
           )
         else
           for (final conn in items) ...[
@@ -365,6 +499,15 @@ class _TechnicalLifecycleScreenState extends State<TechnicalLifecycleScreen> {
                     ],
                   ),
                   const SizedBox(height: 6),
+                  Text(
+                    '${conn.orderCode} · ${_resolveCityName(conn.cityCode)}',
+                    style: NexusTextStyles.caption(
+                      color: NexusColors.textSecondary,
+                    ).copyWith(fontWeight: FontWeight.w600),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 4),
                   Text(
                     [
                       conn.planName,
@@ -471,7 +614,9 @@ class _TechnicalLifecycleScreenState extends State<TechnicalLifecycleScreen> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Connection closed · Billing handles deposit refund (${friendlyRefundStatusLabel(conn.refundStatus)}).',
+                              conn.depositHeld > 0
+                                  ? 'Connection closed · Billing handles deposit refund (${friendlyRefundStatusLabel(conn.refundStatus)}).'
+                                  : 'Connection closed · No deposit held.',
                               style: NexusTextStyles.caption(
                                 color: NexusColors.neutralPurpleText,
                               ).copyWith(fontWeight: FontWeight.w600),
@@ -522,6 +667,7 @@ class _LifecycleActionSheetState extends State<_LifecycleActionSheet> {
 
   Future<void> _handleSubmit() async {
     if (_submitting) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final text = _controller.text.trim();
     if (widget.requireText && text.isEmpty) {
       showNexusToast(context, 'Please enter a reason.', isError: true);
@@ -554,13 +700,15 @@ class _LifecycleActionSheetState extends State<_LifecycleActionSheet> {
             child: TextField(
               controller: _controller,
               enabled: !_submitting,
+              textInputAction: TextInputAction.done,
               maxLines: 2,
               decoration: InputDecoration(hintText: widget.hintText),
             ),
           ),
           const SizedBox(height: 14),
           NexusPrimaryButton(
-            label: _submitting ? 'Saving...' : widget.buttonLabel,
+            label: widget.buttonLabel,
+            isLoading: _submitting,
             color: widget.buttonColor,
             onPressed: _submitting ? null : _handleSubmit,
           ),

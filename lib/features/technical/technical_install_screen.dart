@@ -1,7 +1,6 @@
-import 'dart:typed_data';
-
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
 import 'package:app_nexus_service/core/theme/nexus_theme.dart';
@@ -128,7 +127,7 @@ class _TechnicalInstallScreenState extends State<TechnicalInstallScreen> {
           if (mounted) {
             showNexusToast(
               context,
-              'Submitted Install v$ver for ${order.code}',
+              'Install v$ver submitted · Sent to Tech-Lead for activation',
               rootOverlay: rootOverlay,
             );
           }
@@ -228,21 +227,15 @@ class _InstallOrderCard extends StatelessWidget {
           const SizedBox(height: 10),
           Text(order.customerName, style: NexusTextStyles.sectionTitle()),
           const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              CopyableCodeBadge(rawCode: order.code, label: 'Order'),
-              Text(
-                order.planName,
-                style: NexusTextStyles.caption(
-                  color: NexusColors.textSecondary,
-                ).copyWith(fontWeight: FontWeight.w600),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
+          CopyableCodeBadge(rawCode: order.code, label: 'Order'),
+          const SizedBox(height: 8),
+          Text(
+            order.planName,
+            style: NexusTextStyles.caption(
+              color: NexusColors.textSecondary,
+            ).copyWith(fontWeight: FontWeight.w600),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 8),
           Row(
@@ -356,6 +349,8 @@ class _InstallationReportSheet extends StatefulWidget {
 class _InstallationReportSheetState extends State<_InstallationReportSheet> {
   int? _assignedProductId;
   late final List<EquipmentModel> _activeEquipment;
+  String? _inactiveEquipmentNotice;
+  late final bool _fallbackIsInactive;
   final _serialController = TextEditingController();
   late final TextEditingController _qtyController;
   final _portController = TextEditingController();
@@ -367,6 +362,7 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
   final _handoverNoteController = TextEditingController();
 
   final List<InstallationMaterialDraft> _materials = [];
+  bool _prefilledFromSurvey = false;
   bool _showMaterialForm = false;
   final _matNameController = TextEditingController();
   final _matUnitController = TextEditingController(text: 'pcs');
@@ -376,6 +372,9 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
   String? _attachmentFileName;
   String? _attachmentContentType;
   bool _submitting = false;
+
+  static final TextInputFormatter _decimalFormatter =
+      FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}'));
 
   SurveyReportModel? get _approvedSurvey => widget.order.surveyReports
       .where((r) => r.decision == 'Approved')
@@ -395,20 +394,39 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
         : widget.order.requestedProductName;
   }
 
+  bool get _hasEffectiveProduct =>
+      _assignedProductId != null ||
+      (_fallbackProductId != null && !_fallbackIsInactive);
+
   @override
   void initState() {
     super.initState();
     _activeEquipment = widget.equipment.where((e) => e.active).toList();
     final prev = widget.order.latestInstallation;
-    final candidateId = prev != null ? prev.assignedProductId : _fallbackProductId;
-    if (candidateId != null &&
-        _activeEquipment.any((e) => e.id == candidateId)) {
-      _assignedProductId = candidateId;
+    final fallbackId = _fallbackProductId;
+    _fallbackIsInactive =
+        fallbackId != null && !_activeEquipment.any((e) => e.id == fallbackId);
+    final candidateId = prev != null ? prev.assignedProductId : fallbackId;
+    if (candidateId != null) {
+      if (_activeEquipment.any((e) => e.id == candidateId)) {
+        _assignedProductId = candidateId;
+      } else {
+        final inactiveName = prev != null
+            ? (prev.assignedProductName ?? '#$candidateId')
+            : (_fallbackProductName ?? '#$candidateId');
+        _inactiveEquipmentNotice = _fallbackIsInactive
+            ? 'Assigned equipment "$inactiveName" is no longer active in inventory. Select an active replacement below before submitting.'
+            : 'Previously selected equipment "$inactiveName" is no longer active and was cleared.';
+      }
+    } else if (_fallbackIsInactive) {
+      final fallbackLabel = _fallbackProductName ?? '#$fallbackId';
+      _inactiveEquipmentNotice =
+          'Assigned equipment "$fallbackLabel" is no longer active in inventory. Select an active replacement below before submitting.';
     }
 
     final initialQty = prev?.equipmentQuantity ?? widget.order.connectionCount;
     _qtyController = TextEditingController(
-      text: initialQty >= 1 ? '$initialQty' : '',
+      text: (_hasEffectiveProduct && initialQty >= 1) ? '$initialQty' : '',
     )..addListener(_onQtyChanged);
     _repController = TextEditingController(
       text: (prev != null && prev.customerRepresentative.isNotEmpty)
@@ -442,6 +460,21 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
           ),
         );
       }
+    } else {
+      for (final m
+          in _approvedSurvey?.materials ?? const <SurveyMaterialItemModel>[]) {
+        if (m.approvedQuantity > 0) {
+          _materials.add(
+            InstallationMaterialDraft(
+              itemName: m.itemName,
+              unit: m.unit,
+              quantity: m.approvedQuantity,
+              note: m.note,
+            ),
+          );
+        }
+      }
+      _prefilledFromSurvey = _materials.isNotEmpty;
     }
   }
 
@@ -466,9 +499,10 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
   }
 
   EquipmentModel? get _effectiveEquipment {
-    final effectiveId = _assignedProductId ?? _fallbackProductId;
+    final effectiveId =
+        _assignedProductId ?? (_fallbackIsInactive ? null : _fallbackProductId);
     if (effectiveId == null) return null;
-    for (final e in widget.equipment) {
+    for (final e in _activeEquipment) {
       if (e.id == effectiveId) return e;
     }
     return null;
@@ -485,7 +519,7 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
     if (!hasAtMostTwoDecimals(qty) || qty < 0.01 || qty > 99999999.99) {
       showNexusToast(
         context,
-        'Enter a valid quantity (0.01–99999999.99, max 2 decimals).',
+        'Enter a valid quantity above zero (up to 2 decimals).',
         isError: true,
       );
       return;
@@ -509,6 +543,7 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
 
   Future<void> _submit() async {
     if (_submitting) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     if (_matNameController.text.trim().isNotEmpty) {
       setState(() => _showMaterialForm = true);
       showNexusToast(
@@ -543,15 +578,21 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
       );
       return;
     }
-    final rawQty = _qtyController.text.trim();
-    final qty = rawQty.isEmpty ? null : int.tryParse(rawQty);
-    final hasEffectiveProduct =
-        _assignedProductId != null || _fallbackProductId != null;
-    if ((hasEffectiveProduct || rawQty.isNotEmpty) &&
-        (qty == null || qty < 1 || qty > 10000)) {
+    if (_assignedProductId == null && _fallbackIsInactive) {
       showNexusToast(
         context,
-        'Equipment quantity must be between 1 and 10,000.',
+        'Previously assigned equipment is inactive. Select an active replacement item.',
+        isError: true,
+      );
+      return;
+    }
+    final hasEffectiveProduct = _hasEffectiveProduct;
+    final rawQty = _qtyController.text.trim();
+    final qty = rawQty.isEmpty ? null : int.tryParse(rawQty);
+    if (hasEffectiveProduct && (qty == null || qty < 1 || qty > 10000)) {
+      showNexusToast(
+        context,
+        'Enter a valid whole-number equipment quantity.',
         isError: true,
       );
       return;
@@ -559,7 +600,8 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
 
     final speedRaw = _speedController.text.trim();
     final speedKbps = speedRaw.isEmpty ? null : int.tryParse(speedRaw);
-    if (speedRaw.isNotEmpty && (speedKbps == null || speedKbps < 0)) {
+    if (speedRaw.isNotEmpty &&
+        (speedKbps == null || speedKbps < 0 || speedKbps > 100000000)) {
       showNexusToast(
         context,
         'Enter a valid measured speed in Kbps.',
@@ -607,6 +649,8 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final prev = widget.order.latestInstallation;
+    final needsRework = prev?.decision == 'RejectedForRework';
     final effectiveEquip = _effectiveEquipment;
     final parsedQty = int.tryParse(_qtyController.text.trim()) ?? 0;
     final lowStockWarning =
@@ -614,9 +658,13 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
         parsedQty > 0 &&
         effectiveEquip.quantityInStock < parsedQty;
     final fallbackName = _fallbackProductName;
-    final nullDropdownLabel = _fallbackProductId != null && fallbackName != null
-        ? 'Keep assigned: $fallbackName'
-        : 'No equipment required';
+    final nullDropdownLabel = _fallbackIsInactive
+        ? 'Select active replacement'
+        : (_fallbackProductId != null && fallbackName != null
+            ? 'Keep assigned: $fallbackName'
+            : 'No equipment required');
+    final needsActiveSelectionBorder =
+        _fallbackIsInactive && _assignedProductId == null;
 
     return PopScope(
       canPop: !_submitting,
@@ -627,6 +675,45 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
             status: widget.order.status,
             accentColor: NexusColors.technicalAccent,
           ),
+          if (needsRework) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: NexusColors.warningBg,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: NexusColors.warningText.withValues(alpha: 0.28),
+                  width: 1,
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(top: 2),
+                    child: Icon(
+                      CupertinoIcons.exclamationmark_triangle_fill,
+                      size: 16,
+                      color: NexusColors.warningText,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      (prev?.reviewNote ?? '').trim().isNotEmpty
+                          ? 'Tech-Lead rework note: ${prev!.reviewNote!.trim()}'
+                          : 'Tech-Lead requested installation rework.',
+                      style: NexusTextStyles.caption(
+                        color: NexusColors.warningText,
+                      ).copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           Padding(
             padding: const EdgeInsets.only(left: 4, bottom: 6),
@@ -637,11 +724,69 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (_inactiveEquipmentNotice != null) ...[
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: NexusColors.warningBg,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: NexusColors.warningText.withValues(alpha: 0.28),
+                        width: 1,
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(top: 1),
+                          child: Icon(
+                            CupertinoIcons.exclamationmark_triangle_fill,
+                            size: 15,
+                            color: NexusColors.warningText,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _inactiveEquipmentNotice!,
+                            style: NexusTextStyles.caption(
+                              color: NexusColors.warningText,
+                            ).copyWith(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 Text('Assigned Equipment', style: NexusTextStyles.caption()),
                 const SizedBox(height: 6),
                 DropdownButtonFormField<int?>(
                   initialValue: _assignedProductId,
                   isExpanded: true,
+                  decoration: needsActiveSelectionBorder
+                      ? const InputDecoration(
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.all(Radius.circular(14)),
+                            borderSide: BorderSide(
+                              color: NexusColors.warningText,
+                              width: 1.4,
+                            ),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.all(Radius.circular(14)),
+                            borderSide: BorderSide(
+                              color: NexusColors.warningText,
+                              width: 1.6,
+                            ),
+                          ),
+                        )
+                      : null,
                   icon: const Icon(
                     CupertinoIcons.chevron_up_chevron_down,
                     size: 15,
@@ -668,7 +813,20 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                   ],
                   onChanged: _submitting
                       ? null
-                      : (id) => setState(() => _assignedProductId = id),
+                      : (id) {
+                          setState(() {
+                            _assignedProductId = id;
+                            if (!_hasEffectiveProduct) {
+                              _qtyController.clear();
+                            } else if (_qtyController.text.trim().isEmpty) {
+                              final fallbackQty =
+                                  widget.order.connectionCount >= 1
+                                      ? widget.order.connectionCount
+                                      : 1;
+                              _qtyController.text = '$fallbackQty';
+                            }
+                          });
+                        },
                 ),
                 if (lowStockWarning) ...[
                   const SizedBox(height: 8),
@@ -708,6 +866,9 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                 TextField(
                   controller: _serialController,
                   enabled: !_submitting,
+                  textCapitalization: TextCapitalization.characters,
+                  textInputAction: TextInputAction.next,
+                  autocorrect: false,
                   style: NexusTextStyles.monoCode(fontSize: 14),
                   decoration: const InputDecoration(
                     hintText: 'e.g., ONT-X2-2026-014',
@@ -724,9 +885,16 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                           const SizedBox(height: 6),
                           TextField(
                             controller: _qtyController,
-                            enabled: !_submitting,
+                            enabled: !_submitting && _hasEffectiveProduct,
+                            textInputAction: TextInputAction.next,
                             keyboardType: TextInputType.number,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                            ],
                             style: NexusTextStyles.monoCode(fontSize: 14),
+                            decoration: InputDecoration(
+                              hintText: _hasEffectiveProduct ? '1' : 'N/A',
+                            ),
                           ),
                         ],
                       ),
@@ -744,6 +912,9 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                           TextField(
                             controller: _portController,
                             enabled: !_submitting,
+                            textCapitalization: TextCapitalization.characters,
+                            textInputAction: TextInputAction.next,
+                            autocorrect: false,
                             style: NexusTextStyles.monoCode(fontSize: 14),
                             decoration: const InputDecoration(
                               hintText: 'OLT-01-P04',
@@ -773,6 +944,15 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                   enabled: !_submitting,
                   onChanged: (v) => setState(() => _signalPassed = v),
                 ),
+                if (!_signalPassed) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Signal test must pass before submitting installation.',
+                    style: NexusTextStyles.caption(
+                      color: NexusColors.warningText,
+                    ).copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 Text(
                   'Measured Speed (Kbps)',
@@ -782,7 +962,9 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                 TextField(
                   controller: _speedController,
                   enabled: !_submitting,
+                  textInputAction: TextInputAction.next,
                   keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                   style: NexusTextStyles.monoCode(fontSize: 14),
                   decoration: const InputDecoration(
                     hintText: 'e.g., 2048',
@@ -795,6 +977,7 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                 TextField(
                   controller: _signalNoteController,
                   enabled: !_submitting,
+                  textInputAction: TextInputAction.next,
                   decoration: const InputDecoration(
                     hintText: 'Optical Rx -18.4 dBm · Zero packet loss',
                   ),
@@ -812,14 +995,30 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Customer Representative',
-                  style: NexusTextStyles.caption(),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Customer Representative',
+                        style: NexusTextStyles.caption(),
+                      ),
+                    ),
+                    Text(
+                      'Required',
+                      style: NexusTextStyles.caption(
+                        color: NexusColors.readableAccent(
+                          NexusColors.technicalAccent,
+                        ),
+                      ).copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 6),
                 TextField(
                   controller: _repController,
                   enabled: !_submitting,
+                  textCapitalization: TextCapitalization.words,
+                  textInputAction: TextInputAction.next,
                   decoration: const InputDecoration(
                     hintText: 'Recipient signing handover',
                   ),
@@ -831,12 +1030,22 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                   enabled: !_submitting,
                   onChanged: (v) => setState(() => _customerAccepted = v),
                 ),
+                if (!_customerAccepted) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Customer acceptance is required before submitting.',
+                    style: NexusTextStyles.caption(
+                      color: NexusColors.warningText,
+                    ).copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 Text('Handover Note', style: NexusTextStyles.caption()),
                 const SizedBox(height: 6),
                 TextField(
                   controller: _handoverNoteController,
                   enabled: !_submitting,
+                  textInputAction: TextInputAction.done,
                   maxLines: 2,
                   decoration: const InputDecoration(
                     hintText: 'Router location, credentials handed over...',
@@ -858,9 +1067,19 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                 Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        'Delivered Materials',
-                        style: NexusTextStyles.cardTitle(),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Delivered Materials',
+                            style: NexusTextStyles.cardTitle(),
+                          ),
+                          if (_prefilledFromSurvey && _materials.isNotEmpty)
+                            Text(
+                              'From approved survey',
+                              style: NexusTextStyles.caption(),
+                            ),
+                        ],
                       ),
                     ),
                     TextButton.icon(
@@ -870,12 +1089,14 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                                 () => _showMaterialForm = !_showMaterialForm,
                               ),
                       style: TextButton.styleFrom(
-                        foregroundColor: NexusColors.technicalAccent,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
+                        foregroundColor: NexusColors.readableAccent(
+                          NexusColors.technicalAccent,
                         ),
-                        minimumSize: Size.zero,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        minimumSize: const Size(44, 36),
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                       icon: Icon(
@@ -912,7 +1133,7 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                         children: [
                           Expanded(
                             child: Text(
-                              '${_materials[i].itemName} · ${_materials[i].quantity} ${_materials[i].unit}',
+                              '${_materials[i].itemName} · ${formatQuantity(_materials[i].quantity)} ${_materials[i].unit}',
                               style: NexusTextStyles.bodyMedium(),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -924,8 +1145,8 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                                 : () => setState(() => _materials.removeAt(i)),
                             padding: EdgeInsets.zero,
                             constraints: const BoxConstraints(
-                              minWidth: 28,
-                              minHeight: 28,
+                              minWidth: 40,
+                              minHeight: 40,
                             ),
                             icon: const Icon(
                               CupertinoIcons.xmark_circle_fill,
@@ -941,34 +1162,59 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
                 ],
                 if (_showMaterialForm) ...[
                   const Divider(height: 20),
+                  Text('Item Name', style: NexusTextStyles.caption()),
+                  const SizedBox(height: 6),
                   TextField(
                     controller: _matNameController,
                     enabled: !_submitting,
+                    textInputAction: TextInputAction.next,
                     decoration: const InputDecoration(
-                      hintText: 'Item name (e.g., SC/APC Patch Cord)',
+                      hintText: 'e.g., SC/APC Patch Cord',
                     ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Expanded(
-                        child: TextField(
-                          controller: _matUnitController,
-                          enabled: !_submitting,
-                          decoration:
-                              const InputDecoration(hintText: 'Unit (pcs)'),
+                        flex: 2,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Unit', style: NexusTextStyles.caption()),
+                            const SizedBox(height: 6),
+                            TextField(
+                              controller: _matUnitController,
+                              enabled: !_submitting,
+                              textInputAction: TextInputAction.next,
+                              decoration:
+                                  const InputDecoration(hintText: 'pcs'),
+                            ),
+                          ],
                         ),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: TextField(
-                          controller: _matQtyController,
-                          enabled: !_submitting,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          style: NexusTextStyles.monoCode(fontSize: 13.5),
-                          decoration: const InputDecoration(hintText: 'Qty'),
+                        flex: 2,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Qty', style: NexusTextStyles.caption()),
+                            const SizedBox(height: 6),
+                            TextField(
+                              controller: _matQtyController,
+                              enabled: !_submitting,
+                              textInputAction: TextInputAction.done,
+                              onSubmitted: (_) => _addMaterial(),
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
+                              inputFormatters: [_decimalFormatter],
+                              style: NexusTextStyles.monoCode(fontSize: 13.5),
+                              decoration: const InputDecoration(hintText: '1'),
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -990,6 +1236,14 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
             padding: const EdgeInsets.only(left: 4, bottom: 6),
             child: Text('EVIDENCE', style: NexusTextStyles.eyebrow()),
           ),
+          if (prev?.attachmentDocumentId != null && _attachmentBytes == null)
+            Padding(
+              padding: const EdgeInsets.only(left: 4, bottom: 6),
+              child: Text(
+                'Previous handover photo on file — attach a new photo to replace.',
+                style: NexusTextStyles.caption(),
+              ),
+            ),
           EvidencePhotoPickerCard(
             title: 'Handover Photo',
             requiredBadge: false,
@@ -1009,7 +1263,8 @@ class _InstallationReportSheetState extends State<_InstallationReportSheet> {
           ),
           const SizedBox(height: 14),
           NexusPrimaryButton(
-            label: _submitting ? 'Submitting...' : 'Submit Installation',
+            label: needsRework ? 'Resubmit Installation' : 'Submit Installation',
+            isLoading: _submitting,
             color: NexusColors.technicalAccent,
             icon: CupertinoIcons.checkmark_alt_circle_fill,
             onPressed: _submitting ? null : _submit,

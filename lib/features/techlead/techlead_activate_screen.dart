@@ -242,20 +242,22 @@ class _ActivateOrderCard extends StatelessWidget {
     final install = order.latestInstallation;
 
     return BentoCard(
+      onTap: onApprove,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           BentoHeaderRow(
             badges: [
               ServiceTypeBadge(type: order.serviceType),
-              StatusPill.forOrderStatus(order.status),
-              if (install != null)
-                StatusPill(
-                  label: 'Install v${install.version}',
-                  textColor: NexusColors.techLeadAccent,
-                  backgroundColor:
-                      NexusColors.techLeadAccent.withValues(alpha: 0.12),
-                ),
+              StatusPill(
+                label: install != null
+                    ? 'Install Review · v${install.version}'
+                    : friendlyOrderStatusLabel(order.status),
+                textColor: NexusColors.techLeadAccent,
+                backgroundColor:
+                    NexusColors.techLeadAccent.withValues(alpha: 0.12),
+                showDot: true,
+              ),
             ],
             trailing: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -318,33 +320,35 @@ class _ActivateOrderCard extends StatelessWidget {
                     'HANDOVER SNAPSHOT',
                     style: NexusTextStyles.eyebrow(),
                   ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+                  const SizedBox(height: 6),
+                  Row(
                     children: [
-                      StatusPill(
-                        label:
-                            'Signal ${install.signalTestPassed ? 'Pass' : 'Fail'}${install.measuredSpeedKbps != null ? ' · ${install.measuredSpeedKbps} Kbps' : ''}',
-                        textColor: install.signalTestPassed
+                      Icon(
+                        install.signalTestPassed
+                            ? CupertinoIcons.checkmark_seal_fill
+                            : CupertinoIcons.exclamationmark_triangle_fill,
+                        size: 14,
+                        color: install.signalTestPassed
                             ? NexusColors.successText
                             : NexusColors.dangerText,
-                        backgroundColor: install.signalTestPassed
-                            ? NexusColors.successBg
-                            : NexusColors.dangerBg,
-                        showDot: true,
                       ),
-                      if (install.attachmentDocumentId != null)
-                        const StatusPill(
-                          label: 'Photo attached',
-                          textColor: NexusColors.infoText,
-                          backgroundColor: NexusColors.infoBg,
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Signal ${install.signalTestPassed ? 'Pass' : 'Fail'}${install.measuredSpeedKbps != null ? ' · ${install.measuredSpeedKbps} Kbps' : ''}${install.attachmentDocumentId != null ? ' · Photo attached' : ''}',
+                          style: NexusTextStyles.caption(
+                            color: install.signalTestPassed
+                                ? NexusColors.textPrimary
+                                : NexusColors.dangerText,
+                          ).copyWith(fontWeight: FontWeight.w600),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
+                      ),
                     ],
                   ),
                   if (install.assignedProductName != null) ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     Row(
                       children: [
                         const Icon(
@@ -352,7 +356,7 @@ class _ActivateOrderCard extends StatelessWidget {
                           size: 13,
                           color: NexusColors.textSecondary,
                         ),
-                        const SizedBox(width: 5),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: Text(
                             '${install.assignedProductName} (×${install.equipmentQuantity})',
@@ -376,7 +380,7 @@ class _ActivateOrderCard extends StatelessWidget {
               Expanded(
                 flex: 3,
                 child: NexusPrimaryButton(
-                  label: 'Approve & Activate',
+                  label: 'Activate',
                   compact: true,
                   color: NexusColors.techLeadAccent,
                   icon: CupertinoIcons.bolt_fill,
@@ -432,6 +436,7 @@ class _ApproveActivateSheetState extends State<_ApproveActivateSheet> {
 
   Future<void> _submit() async {
     if (_submitting) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final controller = NexusScope.read(context);
     setState(() => _submitting = true);
     try {
@@ -543,7 +548,8 @@ class _ApproveActivateSheetState extends State<_ApproveActivateSheet> {
                       children: [
                         for (final m in install.materials)
                           StatusPill(
-                            label: '${m.itemName} · ${m.quantity} ${m.unit}',
+                            label:
+                                '${m.itemName} · ${formatQuantity(m.quantity)} ${m.unit}',
                             textColor: NexusColors.textPrimary,
                             backgroundColor: NexusColors.surfaceMuted,
                           ),
@@ -574,6 +580,7 @@ class _ApproveActivateSheetState extends State<_ApproveActivateSheet> {
                 TextField(
                   controller: _noteController,
                   enabled: !_submitting,
+                  textInputAction: TextInputAction.done,
                   maxLines: 2,
                   decoration: const InputDecoration(
                     hintText: 'Activation remarks or handover confirmation...',
@@ -584,8 +591,8 @@ class _ApproveActivateSheetState extends State<_ApproveActivateSheet> {
           ),
           const SizedBox(height: 14),
           NexusPrimaryButton(
-            label:
-                _submitting ? 'Activating...' : 'Confirm & Issue Account ID',
+            label: 'Confirm & Issue Account ID',
+            isLoading: _submitting,
             color: NexusColors.techLeadAccent,
             icon: CupertinoIcons.bolt_fill,
             onPressed: _submitting ? null : _submit,
@@ -620,6 +627,7 @@ class _ReworkReasonSheetState extends State<_ReworkReasonSheet> {
 
   Future<void> _submit() async {
     if (_submitting) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final reason = _controller.text.trim();
     if (reason.isEmpty) {
       showNexusToast(context, 'Enter a rework reason.', isError: true);
@@ -651,6 +659,7 @@ class _ReworkReasonSheetState extends State<_ReworkReasonSheet> {
             child: TextField(
               controller: _controller,
               enabled: !_submitting,
+              textInputAction: TextInputAction.done,
               maxLines: 3,
               decoration: const InputDecoration(
                 hintText:
@@ -660,7 +669,8 @@ class _ReworkReasonSheetState extends State<_ReworkReasonSheet> {
           ),
           const SizedBox(height: 14),
           NexusPrimaryButton(
-            label: _submitting ? 'Sending...' : 'Send Back for Rework',
+            label: 'Send Back for Rework',
+            isLoading: _submitting,
             color: NexusColors.dangerText,
             onPressed: _submitting ? null : _submit,
           ),
@@ -684,15 +694,17 @@ class _DetailLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Expanded(child: Text(label, style: NexusTextStyles.caption())),
+        SizedBox(
+          width: 112,
+          child: Text(label, style: NexusTextStyles.caption()),
+        ),
         const SizedBox(width: 8),
-        Flexible(
+        Expanded(
           child: Text(
             value,
             textAlign: TextAlign.end,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: isMono
                 ? NexusTextStyles.monoCode(fontSize: 12.5)
                 : NexusTextStyles.bodyMedium(),

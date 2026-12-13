@@ -1,5 +1,8 @@
+import 'dart:math' as math;
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/network/nexus_api_client.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
@@ -28,6 +31,7 @@ class _AdminCatalogScreenState extends State<AdminCatalogScreen> {
   bool _initialized = false;
   int _lastDataVersion = -1;
   String? _lastUsername;
+  String? _lastQueryTab;
 
   List<EquipmentModel> _equipment = const [];
   List<EquipmentDemandModel> _demand = const [];
@@ -37,6 +41,13 @@ class _AdminCatalogScreenState extends State<AdminCatalogScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final queryTab = GoRouterState.of(context).uri.queryParameters['tab'];
+    if (queryTab != _lastQueryTab) {
+      _lastQueryTab = queryTab;
+      if (queryTab == 'plan-changes' || queryTab == 'catalog') {
+        _tab = queryTab!;
+      }
+    }
     final controller = NexusScope.of(context);
     final username = controller.session.username;
     final version = controller.dataVersion;
@@ -133,7 +144,7 @@ class _AdminCatalogScreenState extends State<AdminCatalogScreen> {
         children: [
           const NexusPageHeader(
             title: 'Catalog',
-            subtitle: 'Plans, Stock Levels & Plan Change Status',
+            subtitle: 'Plans, hardware stock & plan changes',
             role: NexusRole.admin,
           ),
           NexusSegmentedPill<String>(
@@ -143,7 +154,13 @@ class _AdminCatalogScreenState extends State<AdminCatalogScreen> {
             labelBuilder: (v) => v == 'catalog'
                 ? 'Plans & Stock'
                 : 'Plan Changes (${_planChanges.length})',
-            onChanged: (v) => setState(() => _tab = v),
+            onChanged: (v) {
+              setState(() {
+                _tab = v;
+                _lastQueryTab = v;
+              });
+              context.go('/admin/catalog?tab=$v');
+            },
           ),
           const SizedBox(height: 14),
           if (_loading && !_hasLoaded)
@@ -175,12 +192,17 @@ class _AdminCatalogScreenState extends State<AdminCatalogScreen> {
                     final d = demandById[item.id];
                     final hasShortage = item.active && (d?.shortage ?? 0) > 0;
                     final showLowStock = item.active && item.isLowStock;
+                    final committed =
+                        d?.committedQuantity ?? item.allocatedCount;
                     final incomingPo = d?.incomingPurchaseOrderQty ?? 0;
-                    final desc = item.description.trim();
+                    final maxCapacity = math.max(
+                      30,
+                      math.max(item.quantityInStock, committed + 5),
+                    );
                     final subtitleParts = <String>[
-                      if (desc.isNotEmpty) desc,
+                      '${item.quantityInStock} on hand · $committed committed',
+                      if (incomingPo > 0) '$incomingPo incoming',
                       'Replacement ${formatUsd(item.replacementPrice)}',
-                      if (incomingPo > 0) 'Incoming PO: $incomingPo',
                     ];
                     final stockColor = !item.active
                         ? NexusColors.neutralGrayText
@@ -190,6 +212,7 @@ class _AdminCatalogScreenState extends State<AdminCatalogScreen> {
 
                     return BentoCard(
                       padding: const EdgeInsets.all(14),
+                      onTap: () => _showEquipmentDetailSheet(item, d),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -248,7 +271,7 @@ class _AdminCatalogScreenState extends State<AdminCatalogScreen> {
                             child: LinearProgressIndicator(
                               value: item.quantityInStock == 0
                                   ? 0.0
-                                  : (item.quantityInStock / 30)
+                                  : (item.quantityInStock / maxCapacity)
                                       .clamp(0.06, 1.0),
                               minHeight: 7,
                               backgroundColor: NexusColors.surfaceMuted,
@@ -289,86 +312,89 @@ class _AdminCatalogScreenState extends State<AdminCatalogScreen> {
                       Builder(
                         builder: (context) {
                           final plan = _plans[i];
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
-                            ),
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 26,
-                                  height: 26,
-                                  decoration: BoxDecoration(
-                                    color: switch (plan.type) {
-                                      ServiceType.broadband =>
-                                        NexusColors.broadbandBg,
-                                      ServiceType.dialUp =>
-                                        NexusColors.dialUpBg,
-                                      ServiceType.landline =>
-                                        NexusColors.landlineBg,
-                                    },
-                                    borderRadius: BorderRadius.circular(8),
+                          return InkWell(
+                            onTap: () => _showPlanDetailSheet(plan),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 26,
+                                    height: 26,
+                                    decoration: BoxDecoration(
+                                      color: switch (plan.type) {
+                                        ServiceType.broadband =>
+                                          NexusColors.broadbandBg,
+                                        ServiceType.dialUp =>
+                                          NexusColors.dialUpBg,
+                                        ServiceType.landline =>
+                                          NexusColors.landlineBg,
+                                      },
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Icon(
+                                      switch (plan.type) {
+                                        ServiceType.broadband =>
+                                          CupertinoIcons.wifi,
+                                        ServiceType.dialUp =>
+                                          CupertinoIcons.globe,
+                                        ServiceType.landline =>
+                                          CupertinoIcons.phone_fill,
+                                      },
+                                      size: 14,
+                                      color: switch (plan.type) {
+                                        ServiceType.broadband =>
+                                          NexusColors.broadbandText,
+                                        ServiceType.dialUp =>
+                                          NexusColors.dialUpText,
+                                        ServiceType.landline =>
+                                          NexusColors.landlineText,
+                                      },
+                                    ),
                                   ),
-                                  child: Icon(
-                                    switch (plan.type) {
-                                      ServiceType.broadband =>
-                                        CupertinoIcons.wifi,
-                                      ServiceType.dialUp =>
-                                        CupertinoIcons.globe,
-                                      ServiceType.landline =>
-                                        CupertinoIcons.phone_fill,
-                                    },
-                                    size: 14,
-                                    color: switch (plan.type) {
-                                      ServiceType.broadband =>
-                                        NexusColors.broadbandText,
-                                      ServiceType.dialUp =>
-                                        NexusColors.dialUpText,
-                                      ServiceType.landline =>
-                                        NexusColors.landlineText,
-                                    },
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Wrap(
-                                        spacing: 6,
-                                        runSpacing: 4,
-                                        crossAxisAlignment:
-                                            WrapCrossAlignment.center,
-                                        children: [
-                                          Text(
-                                            plan.name,
-                                            style: NexusTextStyles.cardTitle(),
-                                          ),
-                                          if (!plan.active)
-                                            const StatusPill(
-                                              label: 'Inactive',
-                                              textColor:
-                                                  NexusColors.neutralGrayText,
-                                              backgroundColor:
-                                                  NexusColors.neutralGrayBg,
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 4,
+                                          crossAxisAlignment:
+                                              WrapCrossAlignment.center,
+                                          children: [
+                                            Text(
+                                              plan.name,
+                                              style: NexusTextStyles.cardTitle(),
                                             ),
-                                        ],
-                                      ),
-                                      Text(
-                                        plan.validityLabel,
-                                        style: NexusTextStyles.caption(),
-                                      ),
-                                    ],
+                                            if (!plan.active)
+                                              const StatusPill(
+                                                label: 'Inactive',
+                                                textColor:
+                                                    NexusColors.neutralGrayText,
+                                                backgroundColor:
+                                                    NexusColors.neutralGrayBg,
+                                              ),
+                                          ],
+                                        ),
+                                        Text(
+                                          plan.validityLabel,
+                                          style: NexusTextStyles.caption(),
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  formatUsd(plan.price),
-                                  style: NexusTextStyles.monoCode(),
-                                ),
-                              ],
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    formatUsd(plan.price),
+                                    style: NexusTextStyles.monoCode(),
+                                  ),
+                                ],
+                              ),
                             ),
                           );
                         },
@@ -462,7 +488,7 @@ class _AdminCatalogScreenState extends State<AdminCatalogScreen> {
                       ],
                       const SizedBox(height: 8),
                       Text(
-                        'Requested ${req.requestedAt}'
+                        'Requested ${formatLocalTimestamp(req.requestedAt)}'
                         '${req.reviewedByName != null ? ' · Reviewed by ${req.reviewedByName}' : ''}',
                         style: NexusTextStyles.caption(),
                       ),
@@ -472,6 +498,153 @@ class _AdminCatalogScreenState extends State<AdminCatalogScreen> {
                 const SizedBox(height: 12),
               ],
           ],
+        ],
+      ),
+    );
+  }
+
+  void _showEquipmentDetailSheet(
+    EquipmentModel item,
+    EquipmentDemandModel? demand,
+  ) {
+    final committed = demand?.committedQuantity ?? item.allocatedCount;
+    final incoming = demand?.incomingPurchaseOrderQty ?? 0;
+    final shortage = demand?.shortage ?? 0;
+    showNexusBottomSheet<void>(
+      context,
+      title: item.name,
+      subtitle: '${item.serviceType.label} Hardware',
+      child: BentoCard(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ServiceTypeBadge(type: item.serviceType),
+                StatusPill(
+                  label: item.active ? 'Active' : 'Inactive',
+                  textColor: item.active
+                      ? NexusColors.successText
+                      : NexusColors.neutralGrayText,
+                  backgroundColor: item.active
+                      ? NexusColors.successBg
+                      : NexusColors.neutralGrayBg,
+                ),
+              ],
+            ),
+            if (item.description.trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(item.description.trim(), style: NexusTextStyles.body()),
+            ],
+            const Divider(height: 22),
+            _CatalogDetailRow('On Hand', '${item.quantityInStock} units'),
+            _CatalogDetailRow('Committed', '$committed units'),
+            if (incoming > 0)
+              _CatalogDetailRow('Incoming Orders', '$incoming units'),
+            if (shortage > 0)
+              _CatalogDetailRow('Shortage', '$shortage units'),
+            _CatalogDetailRow(
+              'Replacement Price',
+              formatUsd(item.replacementPrice),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showPlanDetailSheet(ServicePlanModel plan) {
+    showNexusBottomSheet<void>(
+      context,
+      title: plan.name,
+      subtitle: '${plan.type.label} · ${plan.validityLabel}',
+      child: BentoCard(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ServiceTypeBadge(type: plan.type),
+                StatusPill(
+                  label: plan.active ? 'Active' : 'Inactive',
+                  textColor: plan.active
+                      ? NexusColors.successText
+                      : NexusColors.neutralGrayText,
+                  backgroundColor: plan.active
+                      ? NexusColors.successBg
+                      : NexusColors.neutralGrayBg,
+                ),
+              ],
+            ),
+            if (plan.description.trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(plan.description.trim(), style: NexusTextStyles.body()),
+            ],
+            const Divider(height: 22),
+            _CatalogDetailRow('Monthly Rate', formatUsd(plan.price)),
+            _CatalogDetailRow(
+              'Security Deposit',
+              formatUsd(plan.type.standardDeposit),
+            ),
+            if (plan.speedKbps != null && plan.speedKbps! > 0)
+              _CatalogDetailRow('Speed', '${plan.speedKbps} Kbps'),
+            if (plan.hoursAllowance != null && plan.hoursAllowance! > 0)
+              _CatalogDetailRow('Allowance', '${plan.hoursAllowance} hrs'),
+            if (plan.localCallRate > 0)
+              _CatalogDetailRow(
+                'Local Call Rate',
+                '${formatUsd(plan.localCallRate)}/min',
+              ),
+            if (plan.stdCallRate > 0)
+              _CatalogDetailRow(
+                'STD Call Rate',
+                '${formatUsd(plan.stdCallRate)}/min',
+              ),
+            if (plan.mobileMsgRate > 0)
+              _CatalogDetailRow(
+                'Mobile Rate',
+                '${formatUsd(plan.mobileMsgRate)}/min',
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CatalogDetailRow extends StatelessWidget {
+  const _CatalogDetailRow(this.label, this.value);
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 126,
+            child: Text(label, style: NexusTextStyles.caption()),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: NexusTextStyles.monoCode(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
         ],
       ),
     );

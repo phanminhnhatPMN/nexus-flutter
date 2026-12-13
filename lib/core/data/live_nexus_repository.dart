@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/data/nexus_repository.dart';
 import 'package:app_nexus_service/core/network/nexus_api_client.dart';
@@ -660,14 +662,25 @@ class LiveNexusRepository implements NexusRepository {
     String? cityCode,
     bool overdueOnly = false,
   }) async {
+    final trimmedQ = query?.trim();
+    final boundedQ = (trimmedQ == null || trimmedQ.isEmpty)
+        ? null
+        : (trimmedQ.length > 120 ? trimmedQ.substring(0, 120) : trimmedQ);
+    final trimmedStatus = status?.trim();
+    final effectiveStatus = (trimmedStatus == null ||
+            trimmedStatus.isEmpty ||
+            trimmedStatus.toUpperCase() == 'ALL')
+        ? null
+        : trimmedStatus;
     final raw = await client.getJson(
       '/connections',
       queryParameters: {
-        'q': query,
-        'status': status,
+        'q': boundedQ,
+        'status': effectiveStatus,
         'serviceType': serviceType,
         'cityCode': cityCode,
         if (overdueOnly) 'overdueOnly': true,
+        'pageSize': 500,
       },
     );
     return _asList(raw).map(NexusJsonMappers.connectionFromJson).toList();
@@ -713,7 +726,7 @@ class LiveNexusRepository implements NexusRepository {
   Future<List<CustomerModel>> listCustomers({String? query}) async {
     final raw = await client.getJson(
       '/customers',
-      queryParameters: {'q': query, 'pageSize': 100},
+      queryParameters: {'q': query, 'pageSize': 500},
     );
     return _asList(raw).map(NexusJsonMappers.customerFromJson).toList();
   }
@@ -823,7 +836,7 @@ class LiveNexusRepository implements NexusRepository {
       queryParameters: {
         'code': code,
         'status': status,
-        'pageSize': 100,
+        'pageSize': 500,
       },
     );
     return _asList(raw).map(NexusJsonMappers.orderFromJson).toList();
@@ -856,7 +869,7 @@ class LiveNexusRepository implements NexusRepository {
         'q': query,
         'status': status,
         'cityCode': cityCode,
-        'pageSize': 100,
+        'pageSize': 500,
       },
     );
     final depositsFuture = listDeposits().catchError(
@@ -909,7 +922,7 @@ class LiveNexusRepository implements NexusRepository {
         'q': query,
         'status': status,
         'cityCode': cityCode,
-        'pageSize': 100,
+        'pageSize': 500,
       },
     );
     final depositsFuture = listDeposits().catchError(
@@ -1042,5 +1055,90 @@ class LiveNexusRepository implements NexusRepository {
       queryParameters: {'status': status},
     );
     return _asList(raw).map(NexusJsonMappers.planChangeFromJson).toList();
+  }
+
+  // --- Role Notifications & Live SSE ---
+
+  @override
+  Future<NotificationFeedModel> listNotifications({int limit = 50}) async {
+    final clamped = limit.clamp(1, 100);
+    final raw = await client.getJson(
+      '/notifications',
+      queryParameters: {'limit': clamped},
+    );
+    return NexusJsonMappers.notificationFeedFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<void> markNotificationRead(String id) async {
+    await client.postJson('/notifications/${_seg(id)}/read');
+  }
+
+  @override
+  Future<int> markAllNotificationsRead() async {
+    final raw = await client.postJson('/notifications/read-all');
+    final map = _asMap(raw);
+    final value = map['markedCount'];
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse(value?.toString() ?? '') ?? 0;
+  }
+
+  @override
+  Stream<RoleNotificationModel> openNotificationStream({
+    required CancelToken cancelToken,
+    void Function()? onOpen,
+  }) async* {
+    await for (final sse in client.openSseStream(
+      '/notifications/stream',
+      cancelToken: cancelToken,
+      onOpen: onOpen,
+    )) {
+      if (sse.event != 'notification' || sse.data.trim().isEmpty) continue;
+      try {
+        final decoded = jsonDecode(sse.data);
+        final item = NexusJsonMappers.notificationFromJson(_asMap(decoded));
+        if (item.id.isNotEmpty &&
+            item.role.isNotEmpty &&
+            item.title.isNotEmpty) {
+          yield item;
+        }
+      } catch (_) {
+        // Ignore malformed SSE frames.
+      }
+    }
+  }
+
+  // --- Push Device Tokens ---
+
+  @override
+  Future<void> registerPushToken(
+    String token, {
+    String platform = 'android',
+  }) async {
+    final trimmed = token.trim();
+    if (trimmed.isEmpty) {
+      throw const NexusApiException(400, 'Device push token is required.');
+    }
+    final normalizedPlatform = platform.trim().isEmpty
+        ? 'android'
+        : platform.trim().toLowerCase();
+    await client.postJson(
+      '/push-tokens',
+      data: {
+        'token': trimmed,
+        'platform': normalizedPlatform,
+      },
+    );
+  }
+
+  @override
+  Future<void> unregisterPushToken(String token) async {
+    final trimmed = token.trim();
+    if (trimmed.isEmpty) return;
+    await client.postJson(
+      '/push-tokens/unregister',
+      data: {'token': trimmed},
+    );
   }
 }

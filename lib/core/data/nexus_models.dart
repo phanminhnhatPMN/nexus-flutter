@@ -3,6 +3,10 @@ import 'package:app_nexus_service/mock/nexus_mock_data.dart';
 export 'package:app_nexus_service/mock/nexus_mock_data.dart';
 
 const double kNexusServiceTaxRate = 0.1224;
+const String kExtraCableItemName = 'Extra Cable Pulling';
+const String kExtraCableUnit = 'm';
+const double kExtraCableRatePerMeterUsd = 0.1;
+const int kOrderWorkflowStepCount = 8;
 
 /// Banker's rounding (half-to-even) to 2 decimal places matching C# `decimal.Round`.
 double roundUsd(double value) {
@@ -23,6 +27,10 @@ double roundUsd(double value) {
 double computeNexusServiceTax(double subtotal) =>
     roundUsd(subtotal * kNexusServiceTaxRate);
 
+/// Computes pro-rated `$1.00 / 10m` (`$0.10/m`) extra cable pulling fee.
+double computeExtraCableFee(double meters) =>
+    meters <= 0 ? 0.0 : roundUsd(meters * kExtraCableRatePerMeterUsd);
+
 /// Formats an ISO-8601 timestamp into a concise UTC label (`YYYY-MM-DD HH:mm UTC`).
 String formatUtcLabel(String? iso) {
   if (iso == null) return '—';
@@ -33,6 +41,176 @@ String formatUtcLabel(String? iso) {
   final utc = parsed.toUtc();
   String two(int v) => v.toString().padLeft(2, '0');
   return '${utc.year}-${two(utc.month)}-${two(utc.day)} ${two(utc.hour)}:${two(utc.minute)} UTC';
+}
+
+/// Formats a line count cleanly with singular/plural agreement.
+String formatLineCount(int count) => count == 1 ? '1 line' : '$count lines';
+
+/// Formats a quantity without trailing fractional zeros (e.g. `13`, `13.5`, `13.25`).
+String formatQuantity(double value) {
+  if (!value.isFinite) return '0';
+  final rounded = double.parse(value.toStringAsFixed(2));
+  if (rounded == rounded.roundToDouble()) {
+    return rounded.round().toString();
+  }
+  return rounded.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+}
+
+/// Formats an ISO-8601 or UTC label timestamp into concise local time (`Apr 12, 16:30`).
+String formatLocalTimestamp(String? raw) {
+  if (raw == null) return '—';
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed == '—') return '—';
+  var parsed = DateTime.tryParse(trimmed);
+  if (parsed == null && trimmed.endsWith(' UTC')) {
+    final normalized =
+        '${trimmed.substring(0, trimmed.length - 4).replaceFirst(' ', 'T')}:00Z';
+    parsed = DateTime.tryParse(normalized);
+  }
+  if (parsed == null) return formatUtcLabel(trimmed);
+  final local = parsed.toLocal();
+  const months = <String>[
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${months[local.month - 1]} ${local.day}, ${two(local.hour)}:${two(local.minute)}';
+}
+
+/// Formats an ISO-8601 timestamp into concise relative wording (`Just now`, `5m ago`, `2h ago`, `3d ago`).
+String formatRelativeTimestamp(String? raw, {DateTime? now}) {
+  if (raw == null) return '—';
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed == '—') return '—';
+  final parsed = DateTime.tryParse(trimmed);
+  if (parsed == null) return formatLocalTimestamp(trimmed);
+  final ref = (now ?? DateTime.now()).toUtc();
+  final diff = ref.difference(parsed.toUtc());
+  if (diff.isNegative || diff.inSeconds < 45) return 'Just now';
+  if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+  if (diff.inHours < 24) return '${diff.inHours}h ago';
+  if (diff.inDays < 7) return '${diff.inDays}d ago';
+  return formatLocalTimestamp(trimmed);
+}
+
+/// Maps a backend Web or Mobile notification route to a validated in-app GoRouter route for [role].
+///
+/// Rejects external schemes, backslashes, traversal segments (raw or percent-encoded),
+/// and routes outside the signed-in [role]'s mobile shell.
+String? mapNotificationRouteToMobile(
+  String? rawRoute,
+  NexusRole role, {
+  String? title,
+}) {
+  if (rawRoute == null || role == NexusRole.public) return null;
+  final trimmed = rawRoute.trim();
+  if (trimmed.isEmpty) return null;
+  if (!trimmed.startsWith('/') ||
+      trimmed.startsWith('//') ||
+      trimmed.contains('\\') ||
+      trimmed.contains('://')) {
+    return null;
+  }
+
+  final rawPath = trimmed.split(RegExp(r'[?#]')).first;
+  for (final segment in rawPath.split('/')) {
+    if (segment == '.' || segment == '..') return null;
+    try {
+      final decoded = Uri.decodeComponent(segment).trim();
+      if (decoded == '.' ||
+          decoded == '..' ||
+          decoded.contains('/') ||
+          decoded.contains('\\')) {
+        return null;
+      }
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null || uri.hasScheme || uri.hasAuthority) return null;
+  var path = uri.path.toLowerCase();
+  if (path.length > 1 && path.endsWith('/')) {
+    path = path.substring(0, path.length - 1);
+  }
+  final lowerTitle = (title ?? '').toLowerCase();
+
+  return switch (role) {
+    NexusRole.public => null,
+    NexusRole.customer => switch (path) {
+        '/customer/billing' || '/customer/bills' => '/customer/bills',
+        '/customer/orders' => '/customer/orders',
+        '/customer/overview' || '/customer/support' => '/customer/overview',
+        _ when path.startsWith('/customer/orders/') => '/customer/orders',
+        _ => null,
+      },
+    NexusRole.retail => switch (path) {
+        '/retail/customers' => '/retail/customers',
+        '/retail/collections' => '/retail/collections',
+        '/retail/orders' ||
+        '/retail/requests' ||
+        '/retail/lifecycle' ||
+        '/retail/plan-changes' ||
+        '/retail/queries' =>
+          '/retail/orders',
+        _ when path.startsWith('/retail/orders/') => '/retail/orders',
+        _ => null,
+      },
+    NexusRole.technical => () {
+        if (path == '/technical/survey' ||
+            path == '/technical/assessments' ||
+            path.startsWith('/technical/assessments/')) {
+          return '/technical/survey';
+        }
+        if (path == '/technical/install') return '/technical/install';
+        if (path == '/technical/connections') {
+          if (lowerTitle.contains('install') || lowerTitle.contains('rework')) {
+            return '/technical/install';
+          }
+          return '/technical/lifecycle';
+        }
+        if (path == '/technical/lifecycle' ||
+            path == '/technical/plan-changes') {
+          return '/technical/lifecycle';
+        }
+        return null;
+      }(),
+    NexusRole.techLead => switch (path) {
+        '/tech-lead/surveys' || '/techlead/review' => '/techlead/review',
+        '/tech-lead/activations' ||
+        '/techlead/activate' =>
+          '/techlead/activate',
+        '/tech-lead/plan-changes' ||
+        '/tech-lead/connections' ||
+        '/techlead/lifecycle' =>
+          '/techlead/lifecycle',
+        _ => null,
+      },
+    NexusRole.billing => switch (path) {
+        '/billing/confirmations' => '/billing/confirmations',
+        '/billing/deposits' => '/billing/deposits',
+        '/billing/accounts' => '/billing/accounts',
+        _ => null,
+      },
+    NexusRole.admin => switch (path) {
+        '/admin/plan-changes' => '/admin/catalog?tab=plan-changes',
+        '/admin/purchases' || '/admin/catalog' => '/admin/catalog',
+        '/admin/directory' => '/admin/directory',
+        '/admin/overview' || '/admin/queries' => '/admin/overview',
+        _ => null,
+      },
+  };
 }
 
 /// Converts backend payment channel codes into plain English labels.
@@ -89,6 +267,65 @@ int orderWorkflowStepIndex(String status) => switch (status.trim()) {
       'InstallationSubmitted' => 6,
       'Connected' => 7,
       _ => -1,
+    };
+
+/// Maps order and legacy connection statuses onto the 0..7 workflow step index.
+int resolveOrderWorkflowStepIndex(String status) {
+  final idx = orderWorkflowStepIndex(status);
+  if (idx >= 0) return idx;
+  return switch (status.trim()) {
+    'Feasible' => 3,
+    'TemporarilyInactive' || 'PermanentlyInactive' => 7,
+    _ => -1,
+  };
+}
+
+/// Computes normalized 0..1 progress for order and connection lifecycle statuses.
+double resolveOrderWorkflowProgress(String status) {
+  final normalized = status.trim();
+  if (normalized == 'Active' ||
+      normalized == 'TemporarilyInactive' ||
+      normalized == 'PermanentlyInactive') {
+    return 1.0;
+  }
+  if (normalized == 'Feasible') {
+    return 0.5;
+  }
+  final idx = orderWorkflowStepIndex(normalized);
+  if (idx >= 0) {
+    return (idx + 1) / kOrderWorkflowStepCount;
+  }
+  return 0.15;
+}
+
+/// Human-readable stage title across all order and lifecycle statuses.
+String orderWorkflowStageLabel(String status) => switch (status.trim()) {
+      'RejectedForResurvey' => 'Re-Survey Needed',
+      'RejectedForRework' => 'Rework Needed',
+      'Active' => 'Active',
+      'TemporarilyInactive' => 'Temporarily Inactive',
+      'PermanentlyInactive' => 'Closed',
+      _ => friendlyOrderStatusLabel(status),
+    };
+
+/// Short 1-line next-step guidance for order cards and detail sheets.
+String orderWorkflowNextCue(String status) => switch (status.trim()) {
+      'Pending' => 'Next: Retail collects advance deposit',
+      'PendingInitialBilling' => 'Next: Billing verifies deposit',
+      'SurveyPending' => 'Next: Technical completes site survey',
+      'SurveySubmitted' => 'Next: Tech-Lead reviews survey & pricing',
+      'RejectedForResurvey' => 'Next: Technical submits updated site survey',
+      'PendingFinalBilling' => 'Next: Retail collects extra fee & Billing verifies',
+      'ReadyForInstallation' => 'Next: Technical completes installation',
+      'InstallationSubmitted' => 'Next: Tech-Lead activates service',
+      'RejectedForRework' => 'Next: Technical completes rework & re-submits',
+      'Feasible' => 'Next: Technical completes installation',
+      'Connected' || 'Active' => 'Service active · Managed by Billing & Technical',
+      'TemporarilyInactive' => 'Suspended · Technical can reactivate connection',
+      'PermanentlyInactive' => 'Connection permanently closed',
+      'NotFeasible' => 'Site not feasible · Billing handles deposit refund',
+      'Cancelled' => 'Order cancelled · Billing handles deposit refund',
+      _ => 'Stage: ${orderWorkflowStageLabel(status)}',
     };
 
 String? _formatOptionalUtcLabel(dynamic raw) {
@@ -893,6 +1130,56 @@ class OrderDetailModel {
   }
 }
 
+/// Persisted in-app notification item scoped to a role (or a specific Customer account).
+class RoleNotificationModel {
+  const RoleNotificationModel({
+    required this.id,
+    required this.role,
+    required this.title,
+    required this.body,
+    required this.createdAt,
+    required this.isRead,
+    this.route,
+    this.orderCode,
+  });
+
+  final String id;
+  final String role;
+  final String title;
+  final String body;
+  final String createdAt;
+  final bool isRead;
+  final String? route;
+  final String? orderCode;
+
+  bool matchesRole(NexusRole expected) =>
+      role.trim().toLowerCase() == expected.shortLabel.toLowerCase();
+
+  RoleNotificationModel copyWith({bool? isRead}) => RoleNotificationModel(
+        id: id,
+        role: role,
+        title: title,
+        body: body,
+        createdAt: createdAt,
+        isRead: isRead ?? this.isRead,
+        route: route,
+        orderCode: orderCode,
+      );
+}
+
+/// Response wrapper for `GET /api/notifications`.
+class NotificationFeedModel {
+  const NotificationFeedModel({
+    required this.items,
+    required this.unreadCount,
+  });
+
+  static const empty = NotificationFeedModel(items: [], unreadCount: 0);
+
+  final List<RoleNotificationModel> items;
+  final int unreadCount;
+}
+
 /// JSON mappers aligning C# backend DTOs to existing UI model classes.
 abstract final class NexusJsonMappers {
   static CityModel cityFromJson(Map<String, dynamic> json) => CityModel(
@@ -1224,6 +1511,37 @@ abstract final class NexusJsonMappers {
       active: _asBool(json['active'], true),
       retailShopId: shopId,
       customerId: _asNullableInt(json['customerId']),
+    );
+  }
+
+  static RoleNotificationModel notificationFromJson(Map<String, dynamic> json) {
+    return RoleNotificationModel(
+      id: json['id']?.toString() ?? '',
+      role: json['role']?.toString() ?? '',
+      title: json['title']?.toString() ?? '',
+      body: json['body']?.toString() ?? '',
+      createdAt: json['createdAt']?.toString() ?? '',
+      isRead: _asBool(json['isRead'], false),
+      route: _asNullableString(json['route']),
+      orderCode: _asNullableString(json['orderCode']),
+    );
+  }
+
+  static NotificationFeedModel notificationFeedFromJson(
+    Map<String, dynamic> json,
+  ) {
+    final rawItems = _asJsonList(json['items']);
+    final items = rawItems
+        .map(notificationFromJson)
+        .where((item) => item.id.isNotEmpty && item.title.isNotEmpty)
+        .toList();
+    final unreadCount = _asInt(
+      json['unreadCount'],
+      items.where((item) => !item.isRead).length,
+    );
+    return NotificationFeedModel(
+      items: items,
+      unreadCount: unreadCount < 0 ? 0 : unreadCount,
     );
   }
 }

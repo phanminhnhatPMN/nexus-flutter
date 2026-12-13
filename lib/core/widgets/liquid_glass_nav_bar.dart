@@ -238,25 +238,41 @@ class NexusRoleScaffold extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
-    return Scaffold(
-      backgroundColor: NexusColors.canvas,
-      extendBody: true,
-      body: Stack(
-        children: [
-          Positioned.fill(child: body),
-          if (!keyboardVisible)
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.dark,
+      child: Scaffold(
+        backgroundColor: NexusColors.canvas,
+        extendBody: true,
+        body: Stack(
+          children: [
+            Positioned.fill(child: body),
             Positioned(
               left: 0,
               right: 0,
               bottom: 0,
-              child: LiquidGlassNavBar(
-                items: items,
-                currentIndex: currentIndex,
-                accentColor: accentColor,
-                onTap: onTap,
+              child: IgnorePointer(
+                ignoring: keyboardVisible,
+                child: AnimatedSlide(
+                  offset: keyboardVisible
+                      ? const Offset(0, 1.25)
+                      : Offset.zero,
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  child: AnimatedOpacity(
+                    opacity: keyboardVisible ? 0.0 : 1.0,
+                    duration: const Duration(milliseconds: 180),
+                    child: LiquidGlassNavBar(
+                      items: items,
+                      currentIndex: currentIndex,
+                      accentColor: accentColor,
+                      onTap: onTap,
+                    ),
+                  ),
+                ),
               ),
             ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -279,9 +295,15 @@ class NexusScrollBody extends StatelessWidget {
     final resolvedPadding = padding.add(EdgeInsets.only(bottom: bottomInset));
     return SafeArea(
       bottom: false,
-      child: ListView(
-        padding: resolvedPadding,
-        children: children,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: resolvedPadding,
+          children: children,
+        ),
       ),
     );
   }

@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 
 /// Unified repository contract for Nexus Service Marketing System (Live API & Mock).
@@ -353,4 +354,22 @@ abstract class NexusRepository {
   Future<List<StaffAccountModel>> listEmployees();
 
   Future<List<PlanChangeRequestModel>> listPlanChanges({String? status});
+
+  // --- Role Notifications & Live SSE ---
+  Future<NotificationFeedModel> listNotifications({int limit = 50});
+
+  Future<void> markNotificationRead(String id);
+
+  Future<int> markAllNotificationsRead();
+
+  /// Returns a live SSE stream of incoming notifications, or `null` when streaming is unavailable (e.g. mock mode).
+  Stream<RoleNotificationModel>? openNotificationStream({
+    required CancelToken cancelToken,
+    void Function()? onOpen,
+  });
+
+  // --- Push Device Tokens ---
+  Future<void> registerPushToken(String token, {String platform = 'android'});
+
+  Future<void> unregisterPushToken(String token);
 }

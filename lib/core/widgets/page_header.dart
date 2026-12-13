@@ -4,6 +4,7 @@ import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
 import 'package:app_nexus_service/core/theme/nexus_theme.dart';
 import 'package:app_nexus_service/core/widgets/demo_role_switcher_sheet.dart';
 import 'package:app_nexus_service/core/widgets/nexus_brand_mark.dart';
+import 'package:app_nexus_service/core/widgets/role_notification_bell.dart';
 import 'package:app_nexus_service/mock/nexus_mock_data.dart';
 
 /// Clean Apple iOS large-title page header with role ring avatar opening Account / Profile hub.
@@ -67,10 +68,14 @@ class NexusPageHeader extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
           if (trailingAction != null) ...[
             trailingAction!,
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
+          ],
+          if (session.isAuthenticated) ...[
+            RoleNotificationBell(role: effectiveRole),
+            const SizedBox(width: 6),
           ],
           _RoleAvatarRingButton(
             role: effectiveRole,
@@ -102,8 +107,8 @@ class _RoleAvatarRingButton extends StatelessWidget {
     return Tooltip(
       message: 'Account',
       child: Container(
-        width: 40,
-        height: 40,
+        width: 44,
+        height: 44,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           border: Border.all(color: role.accent, width: 2.0),

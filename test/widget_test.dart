@@ -8,6 +8,8 @@ import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/network/nexus_api_client.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
 import 'package:app_nexus_service/core/widgets/bento_card.dart';
+import 'package:app_nexus_service/core/widgets/status_pill.dart';
+import 'package:app_nexus_service/features/splash/nexus_splash_screen.dart';
 import 'package:app_nexus_service/main.dart';
 
 void _setPhoneViewport(WidgetTester tester) {
@@ -92,6 +94,26 @@ class _ActiveLandlineMockRepository extends MockNexusRepository {
   }
 }
 
+class _EmptyRequestsMockRepository extends MockNexusRepository {
+  @override
+  Future<List<ServiceRequestModel>> listPendingRequests() async => const [];
+}
+
+class _CustomCustomerCodeMockRepository extends MockNexusRepository {
+  @override
+  Future<SessionState> login(String username, String password) async {
+    final base = await super.login(username, password);
+    return SessionState(
+      csrfToken: base.csrfToken,
+      username: base.username,
+      displayName: base.displayName,
+      role: base.role,
+      customerId: base.customerId,
+      customerCode: 'CUS-000099',
+    );
+  }
+}
+
 void main() {
   setUpAll(() {
     GoogleFonts.config.allowRuntimeFetching = false;
@@ -134,18 +156,19 @@ void main() {
 
     expect(find.text('Sign In'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(ActionChip, 'Customer'));
+    await tester.tap(find.text('Customer'));
     await tester.pumpAndSettle();
     expect(find.text('Overview'), findsWidgets);
 
     _routerOf(tester).go('/admin/overview');
     await tester.pumpAndSettle();
-    expect(find.text('Executive'), findsNothing);
+    expect(find.text('Active Accounts'), findsNothing);
+    expect(find.text('LOW STOCK ALERTS'), findsNothing);
     expect(find.text('Overview'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Public Home, Plans, Track, Login (6 chips), and Register render',
+  testWidgets('Public Home, Plans, Track, Login (6 role tiles), and Register render',
       (WidgetTester tester) async {
     _setPhoneViewport(tester);
 
@@ -161,10 +184,38 @@ void main() {
     expect(find.text('Quick Track'), findsOneWidget);
     expect(find.text('Broadband'), findsWidgets);
 
-    await tester.tap(find.text('Plans').last);
+    // Quick Track -> Result Sheet -> View Full 8-Step Tracker (/public/track?q=...)
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Order ID or Account ID'),
+      'B0000000001',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(CupertinoIcons.arrow_right));
+    await tester.pumpAndSettle();
+    expect(find.text('View Full 8-Step Tracker'), findsOneWidget);
+    await tester.tap(find.text('View Full 8-Step Tracker'));
+    await tester.pumpAndSettle();
+    expect(find.text('PROVISIONING STAGES'), findsOneWidget);
+    expect(find.text('B0000000001'), findsWidgets);
+
+    // Home category deep link -> /public/plans?type=B
+    await tester.tap(find.text('Home').last);
+    await tester.pumpAndSettle();
+    await _scrollIntoView(tester, find.text('Broadband').first);
+    await tester.tap(find.text('Broadband').first);
     await tester.pumpAndSettle();
     expect(find.text('BB Basic'), findsOneWidget);
+    expect(find.text('Dial-Up 60 Hours'), findsNothing);
     expect(find.text('Legacy Copper 512K'), findsNothing);
+
+    await tester.tap(find.text('BB Basic'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Visit a Nexus retail store to subscribe to this plan.'),
+      findsOneWidget,
+    );
+    expect(find.text('Request in Customer Portal'), findsNothing);
+    await _closeSheet(tester);
 
     await tester.tap(find.text('Track').last);
     await tester.pumpAndSettle();
@@ -173,7 +224,7 @@ void main() {
     _routerOf(tester).go('/auth/login');
     await tester.pumpAndSettle();
     expect(find.text('Sign In'), findsOneWidget);
-    for (final chipLabel in const [
+    for (final roleLabel in const [
       'Customer',
       'Retail',
       'Technical',
@@ -181,12 +232,20 @@ void main() {
       'Billing',
       'Admin',
     ]) {
-      expect(find.widgetWithText(ActionChip, chipLabel), findsOneWidget);
+      expect(find.text(roleLabel), findsOneWidget);
     }
 
     _routerOf(tester).go('/auth/register');
     await tester.pumpAndSettle();
-    expect(find.text('Create Account'), findsOneWidget);
+    expect(find.text('Create Account'), findsAtLeastNWidgets(1));
+    final createAccountBtn =
+        find.widgetWithText(ElevatedButton, 'Create Account');
+    await _scrollIntoView(tester, createAccountBtn);
+    await tester.tap(createAccountBtn);
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, 800));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter your full name'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -225,6 +284,8 @@ void main() {
     await mockRepo.confirmRequest(confirmedReq.id);
     _routerOf(tester).go('/customer/orders');
     await tester.pumpAndSettle();
+    expect(find.text('Request'), findsNothing);
+    expect(find.text('New Service Request'), findsNothing);
     expect(confirmedOrders.any((o) => o.code == 'B0000000001'), isTrue);
     expect(find.text('#${confirmedReq.id}'), findsNothing);
 
@@ -233,6 +294,10 @@ void main() {
     await tester.tap(find.text('BB Basic').last);
     await tester.pumpAndSettle();
     expect(find.text('PROVISIONING TIMELINE'), findsOneWidget);
+    expect(
+      find.widgetWithText(CopyableCodeBadge, 'B0000000001'),
+      findsWidgets,
+    );
     expect(
       find.text('Fast provisioning and stable 10-line corporate throughput.'),
       findsWidgets,
@@ -342,6 +407,23 @@ void main() {
     _routerOf(tester).go('/technical/lifecycle');
     await tester.pumpAndSettle();
     expect(find.text('Overdue Only'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Search account, order, customer, city...'),
+      'B0000000001',
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(find.text('1 shown'), findsOneWidget);
+
+    await tester.tap(find.text('Suspended').first);
+    await tester.pumpAndSettle();
+    expect(find.text('0 shown'), findsOneWidget);
+
+    await tester.tap(find.byIcon(CupertinoIcons.clear_circled_solid));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All').first);
+    await tester.pumpAndSettle();
+
     await tester.tap(find.text('Overdue Only'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -352,6 +434,13 @@ void main() {
     await tester.tap(find.text('Submit Survey').first);
     await tester.pumpAndSettle();
     expect(find.text('Site Survey'), findsOneWidget);
+
+    final cableField = find.widgetWithText(TextField, 'e.g., 13');
+    await _scrollIntoView(tester, cableField);
+    await tester.enterText(cableField, '13');
+    await tester.pumpAndSettle();
+    expect(find.text('13 m · \$1.30'), findsOneWidget);
+    expect(find.text('\$1.46'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await _closeSheet(tester);
 
@@ -373,6 +462,8 @@ void main() {
 
     _routerOf(tester).go('/techlead/review');
     await tester.pumpAndSettle();
+    expect(find.text('Est. Total'), findsWidgets);
+    expect(find.text('incl. 12.24% tax'), findsWidgets);
     await _scrollIntoView(tester, find.text('Review & Price'));
     await tester.tap(find.text('Review & Price').first);
     await tester.pumpAndSettle();
@@ -382,10 +473,11 @@ void main() {
 
     _routerOf(tester).go('/techlead/activate');
     await tester.pumpAndSettle();
-    await _scrollIntoView(tester, find.text('Approve & Activate'));
-    await tester.tap(find.text('Approve & Activate').first);
+    final activateBtn = find.widgetWithText(ElevatedButton, 'Activate');
+    await _scrollIntoView(tester, activateBtn);
+    await tester.tap(activateBtn.first);
     await tester.pumpAndSettle();
-    expect(find.text('Approve & Activate'), findsWidgets);
+    expect(find.text('Approve & Activate'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await _closeSheet(tester);
 
@@ -405,6 +497,7 @@ void main() {
     // Broadband Generate Bill shows period pickers & hides call mins
     _routerOf(tester).go('/billing/accounts');
     await tester.pumpAndSettle();
+    expect(find.text('Accounts'), findsWidgets);
     await _scrollIntoView(tester, find.text('T-103-000000000004'));
     final inactiveCard = find.ancestor(
       of: find.text('T-103-000000000004'),
@@ -447,6 +540,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Deposits').first);
     await tester.pumpAndSettle();
+    await _scrollIntoView(tester, find.text('Confirm Deposit'));
+    await tester.tap(find.text('Confirm Deposit').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Confirm & Post'), findsOneWidget);
+    await _closeSheet(tester);
     await tester.tap(find.text('Extra Fees').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('All').first);
@@ -467,7 +565,8 @@ void main() {
 
     _routerOf(tester).go('/admin/overview');
     await tester.pumpAndSettle();
-    expect(find.text('Executive'), findsOneWidget);
+    expect(find.text('Overview'), findsWidgets);
+    expect(find.text('Active Accounts'), findsOneWidget);
     expect(find.text('LOW STOCK ALERTS'), findsOneWidget);
 
     _routerOf(tester).go('/admin/catalog');
@@ -552,6 +651,91 @@ void main() {
     expect(find.text('Local Mins'), findsOneWidget);
     expect(find.text('STD Mins'), findsOneWidget);
     expect(find.text('Mobile Mins'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Retail Orders hides Requests tab when empty and authenticated user is redirected off /auth/login',
+      (WidgetTester tester) async {
+    _setPhoneViewport(tester);
+    final repo = _EmptyRequestsMockRepository();
+
+    await tester.pumpWidget(
+      NexusApp(
+        repository: repo,
+        initialLocation: '/public/home',
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _signInAndSettle(tester, 'customer.demo');
+    _routerOf(tester).go('/auth/login');
+    await tester.pumpAndSettle();
+    expect(find.text('Sign In'), findsNothing);
+    expect(find.text('Overview'), findsWidgets);
+
+    await _signInAndSettle(tester, 'retail.demo');
+    _routerOf(tester).go('/retail/orders');
+    await tester.pumpAndSettle();
+    expect(find.text('New Order'), findsOneWidget);
+    expect(find.textContaining('Requests ('), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Profile sheet renders dynamic customerCode instead of hardcoded CUS-000001',
+      (WidgetTester tester) async {
+    _setPhoneViewport(tester);
+    final repo = _CustomCustomerCodeMockRepository();
+
+    await tester.pumpWidget(
+      NexusApp(
+        repository: repo,
+        initialLocation: '/public/home',
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _signInAndSettle(tester, 'customer.demo');
+    await tester.tap(find.byTooltip('Account'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Customer · CUS-000099'), findsOneWidget);
+    expect(find.textContaining('CUS-000001'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Splash cold launch restores persisted Customer session and lands on pending push deep link',
+      (WidgetTester tester) async {
+    _setPhoneViewport(tester);
+    final repo = MockNexusRepository(
+      initialSession: const SessionState(
+        csrfToken: 'persisted-csrf',
+        username: 'customer.demo',
+        displayName: 'Tran Minh B',
+        role: 'Customer',
+        customerId: 1,
+        customerCode: 'CUS-000001',
+      ),
+    );
+
+    await tester.pumpWidget(
+      NexusApp(
+        repository: repo,
+        initialLocation: '/splash',
+      ),
+    );
+    await tester.pump();
+    final ctx = tester.element(find.byType(NexusSplashScreen));
+    NexusScope.read(ctx).setPendingDeepLink('/customer/bills');
+
+    // Full animated splash plays then routes straight to /customer/bills without hitting /auth/login.
+    await tester.pump(const Duration(milliseconds: 2500));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Monthly invoices & online payments'), findsOneWidget);
+    expect(find.text('Sign In'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

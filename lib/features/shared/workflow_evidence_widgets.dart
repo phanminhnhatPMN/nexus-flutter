@@ -93,6 +93,61 @@ String _normalizeFileName(String rawName, String targetExtension) {
   return '$base$targetExtension';
 }
 
+String _formatByteSize(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  final kb = bytes / 1024;
+  if (kb < 1024) return '${kb.round()} KB';
+  final mb = kb / 1024;
+  return '${mb.toStringAsFixed(1)} MB';
+}
+
+void _openEvidenceZoomDialog(BuildContext context, Uint8List bytes) {
+  showDialog<void>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.88),
+    builder: (dialogCtx) => Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(16),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(18),
+            child: InteractiveViewer(
+              minScale: 0.5,
+              maxScale: 4.0,
+              child: Image.memory(
+                bytes,
+                fit: BoxFit.contain,
+                errorBuilder: (_, _, _) => Container(
+                  padding: const EdgeInsets.all(24),
+                  color: NexusColors.surface,
+                  child: Text(
+                    'Unable to render image preview.',
+                    style: NexusTextStyles.body(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: 8,
+            right: 8,
+            child: IconButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              style: IconButton.styleFrom(
+                backgroundColor: Colors.black.withValues(alpha: 0.65),
+                foregroundColor: Colors.white,
+              ),
+              icon: const Icon(CupertinoIcons.xmark, size: 18),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 /// Compact progress strip showing `"Step X of 8"`, status pill, and an 8-tick capsule progress bar.
 class WorkflowStepBanner extends StatelessWidget {
   const WorkflowStepBanner({
@@ -106,9 +161,12 @@ class WorkflowStepBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final stepIndex = orderWorkflowStepIndex(status);
+    final stepIndex = resolveOrderWorkflowStepIndex(status);
     final isClosed = stepIndex < 0;
-    final stepLabel = isClosed ? 'Order Closed' : 'Step ${stepIndex + 1} of 8';
+    final stageLabel = orderWorkflowStageLabel(status);
+    final nextCue = orderWorkflowNextCue(status);
+    final stepLabel =
+        isClosed ? stageLabel : 'Step ${stepIndex + 1} of 8 · $stageLabel';
     final effectiveAccent = isClosed ? NexusColors.dangerText : accentColor;
 
     return Container(
@@ -157,9 +215,21 @@ class WorkflowStepBanner extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              StatusPill.forOrderStatus(status),
+              Flexible(
+                fit: FlexFit.loose,
+                child: StatusPill.forOrderStatus(status),
+              ),
             ],
           ),
+          if (nextCue.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              nextCue,
+              style: NexusTextStyles.caption(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
           const SizedBox(height: 10),
           Row(
             children: [
@@ -218,11 +288,11 @@ class EvidencePhotoPickerCard extends StatefulWidget {
 
 class _EvidencePhotoPickerCardState extends State<EvidencePhotoPickerCard> {
   final ImagePicker _picker = ImagePicker();
-  bool _picking = false;
+  ImageSource? _pickingSource;
 
   Future<void> _pick(ImageSource source) async {
-    if (_picking || !widget.enabled) return;
-    setState(() => _picking = true);
+    if (_pickingSource != null || !widget.enabled) return;
+    setState(() => _pickingSource = source);
     try {
       final file = await _picker.pickImage(
         source: source,
@@ -270,7 +340,7 @@ class _EvidencePhotoPickerCardState extends State<EvidencePhotoPickerCard> {
       }
     } finally {
       if (mounted) {
-        setState(() => _picking = false);
+        setState(() => _pickingSource = null);
       }
     }
   }
@@ -278,7 +348,9 @@ class _EvidencePhotoPickerCardState extends State<EvidencePhotoPickerCard> {
   @override
   Widget build(BuildContext context) {
     final hasImage = widget.bytes != null && widget.bytes!.isNotEmpty;
-    final controlsEnabled = widget.enabled && !_picking;
+    final controlsEnabled = widget.enabled && _pickingSource == null;
+    final pickingCamera = _pickingSource == ImageSource.camera;
+    final pickingGallery = _pickingSource == ImageSource.gallery;
 
     return BentoCard(
       padding: const EdgeInsets.all(14),
@@ -315,43 +387,81 @@ class _EvidencePhotoPickerCardState extends State<EvidencePhotoPickerCard> {
           ),
           const SizedBox(height: 10),
           if (hasImage) ...[
-            Container(
-              foregroundDecoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: NexusColors.borderSubtle,
-                  width: 0.75,
-                ),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: Image.memory(
-                  widget.bytes!,
-                  height: 150,
-                  width: double.infinity,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => Container(
-                    height: 96,
-                    width: double.infinity,
-                    color: NexusColors.surfaceMuted,
-                    alignment: Alignment.center,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          CupertinoIcons.photo_fill,
-                          size: 26,
-                          color: widget.accentColor,
+            GestureDetector(
+              onTap: () => _openEvidenceZoomDialog(context, widget.bytes!),
+              child: Stack(
+                children: [
+                  Container(
+                    foregroundDecoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: NexusColors.borderSubtle,
+                        width: 0.75,
+                      ),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: Image.memory(
+                        widget.bytes!,
+                        height: 150,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => Container(
+                          height: 96,
+                          width: double.infinity,
+                          color: NexusColors.surfaceMuted,
+                          alignment: Alignment.center,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                CupertinoIcons.photo_fill,
+                                size: 26,
+                                color: widget.accentColor,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Photo ready for upload',
+                                style: NexusTextStyles.caption(),
+                              ),
+                            ],
+                          ),
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Photo ready for upload',
-                          style: NexusTextStyles.caption(),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
+                  Positioned(
+                    right: 8,
+                    bottom: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.6),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            CupertinoIcons.arrow_up_left_arrow_down_right,
+                            size: 11,
+                            color: Colors.white,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Tap to zoom',
+                            style: NexusTextStyles.caption(
+                              color: Colors.white,
+                            ).copyWith(fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 10),
@@ -360,12 +470,12 @@ class _EvidencePhotoPickerCardState extends State<EvidencePhotoPickerCard> {
                 Icon(
                   CupertinoIcons.doc_fill,
                   size: 15,
-                  color: widget.accentColor,
+                  color: NexusColors.readableAccent(widget.accentColor),
                 ),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    widget.fileName ?? 'evidence.jpg',
+                    '${widget.fileName ?? 'evidence.jpg'} · ${_formatByteSize(widget.bytes!.length)}',
                     style: NexusTextStyles.monoCode(fontSize: 12),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -380,7 +490,7 @@ class _EvidencePhotoPickerCardState extends State<EvidencePhotoPickerCard> {
                       horizontal: 10,
                       vertical: 6,
                     ),
-                    minimumSize: Size.zero,
+                    minimumSize: const Size(48, 36),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                   icon: const Icon(CupertinoIcons.trash, size: 15),
@@ -429,9 +539,9 @@ class _EvidencePhotoPickerCardState extends State<EvidencePhotoPickerCard> {
             children: [
               Expanded(
                 child: NexusSecondaryButton(
-                  label: _picking ? 'Opening...' : 'Camera',
+                  label: pickingCamera ? 'Opening...' : 'Camera',
                   compact: true,
-                  foregroundColor: widget.accentColor,
+                  foregroundColor: NexusColors.buttonFill(widget.accentColor),
                   icon: CupertinoIcons.camera_fill,
                   onPressed:
                       controlsEnabled ? () => _pick(ImageSource.camera) : null,
@@ -440,7 +550,7 @@ class _EvidencePhotoPickerCardState extends State<EvidencePhotoPickerCard> {
               const SizedBox(width: 10),
               Expanded(
                 child: NexusSecondaryButton(
-                  label: _picking ? 'Opening...' : 'Gallery',
+                  label: pickingGallery ? 'Opening...' : 'Gallery',
                   compact: true,
                   foregroundColor: NexusColors.textPrimary,
                   icon: CupertinoIcons.photo_on_rectangle,
@@ -510,52 +620,8 @@ class _AuthenticatedEvidenceImageState
     }
   }
 
-  void _openZoomDialog(BuildContext context, Uint8List bytes) {
-    showDialog<void>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.88),
-      builder: (dialogCtx) => Dialog(
-        backgroundColor: Colors.transparent,
-        insetPadding: const EdgeInsets.all(16),
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(18),
-              child: InteractiveViewer(
-                minScale: 0.5,
-                maxScale: 4.0,
-                child: Image.memory(
-                  bytes,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, _, _) => Container(
-                    padding: const EdgeInsets.all(24),
-                    color: NexusColors.surface,
-                    child: Text(
-                      'Unable to render image preview.',
-                      style: NexusTextStyles.body(),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              top: 8,
-              right: 8,
-              child: IconButton(
-                onPressed: () => Navigator.of(dialogCtx).pop(),
-                style: IconButton.styleFrom(
-                  backgroundColor: Colors.black.withValues(alpha: 0.65),
-                  foregroundColor: Colors.white,
-                ),
-                icon: const Icon(CupertinoIcons.xmark, size: 18),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  void _openZoomDialog(BuildContext context, Uint8List bytes) =>
+      _openEvidenceZoomDialog(context, bytes);
 
   Widget _buildPdfCard() {
     final name = widget.fileName?.trim() ?? 'document.pdf';
@@ -638,7 +704,7 @@ class _AuthenticatedEvidenceImageState
                       horizontal: 10,
                       vertical: 6,
                     ),
-                    minimumSize: Size.zero,
+                    minimumSize: const Size(48, 36),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                   child: const Text('Retry'),
@@ -776,15 +842,20 @@ class WorkflowRefreshScrollBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    return SafeArea(
-      bottom: false,
-      child: RefreshIndicator(
-        onRefresh: onRefresh,
-        color: accentColor,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: EdgeInsets.fromLTRB(16, 12, 16, 108 + bottomInset),
-          children: children,
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+      child: SafeArea(
+        bottom: false,
+        child: RefreshIndicator(
+          onRefresh: onRefresh,
+          color: accentColor,
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: EdgeInsets.fromLTRB(16, 12, 16, 108 + bottomInset),
+            children: children,
+          ),
         ),
       ),
     );

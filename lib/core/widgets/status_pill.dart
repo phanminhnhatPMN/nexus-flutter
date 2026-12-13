@@ -71,15 +71,18 @@ class StatusPill extends StatelessWidget {
           backgroundColor: NexusColors.warningBg,
           showDot: true,
         ),
-      'PendingInitialBilling' ||
+      'PendingInitialBilling' => const StatusPill(
+          label: 'Deposit Review',
+          textColor: NexusColors.neutralPurpleText,
+          backgroundColor: NexusColors.neutralPurpleBg,
+          showDot: true,
+        ),
       'PendingFinalBilling' ||
       'PendingBilling' =>
         StatusPill(
-          label: switch (normalized) {
-            'PendingInitialBilling' => 'Deposit Review',
-            'PendingFinalBilling' => 'Final Payment',
-            _ => 'Awaiting Billing',
-          },
+          label: normalized == 'PendingFinalBilling'
+              ? 'Final Payment'
+              : 'Awaiting Billing',
           textColor: NexusColors.warningText,
           backgroundColor: NexusColors.warningBg,
           showDot: true,
@@ -108,18 +111,21 @@ class StatusPill extends StatelessWidget {
           backgroundColor: NexusColors.landlineBg,
           showDot: true,
         ),
+      'RefundPending' => const StatusPill(
+          label: 'Refund Pending',
+          textColor: NexusColors.warningText,
+          backgroundColor: NexusColors.warningBg,
+          showDot: true,
+        ),
       'Feasible' ||
       'PartiallyPaid' ||
-      'PartiallyCollected' ||
-      'RefundPending' =>
+      'PartiallyCollected' =>
         StatusPill(
           label: normalized == 'PartiallyPaid'
               ? 'Partially Paid'
               : normalized == 'PartiallyCollected'
                   ? 'Partially Collected'
-                  : normalized == 'RefundPending'
-                      ? 'Refund Pending'
-                      : normalized,
+                  : normalized,
           textColor: NexusColors.infoText,
           backgroundColor: NexusColors.infoBg,
           showDot: true,

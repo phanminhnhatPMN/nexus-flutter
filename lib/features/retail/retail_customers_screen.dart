@@ -179,7 +179,7 @@ class _RetailCustomersScreenState extends State<RetailCustomersScreen> {
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,
                 contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                hintText: 'Search CUS-code, name, or phone...',
+                hintText: 'Search customer ID, name, phone...',
                 prefixIcon: const Icon(CupertinoIcons.search, size: 18),
                 suffixIcon: _query.isNotEmpty
                     ? IconButton(
@@ -216,6 +216,18 @@ class _RetailCustomersScreenState extends State<RetailCustomersScreen> {
               subtitle: _query.trim().isEmpty
                   ? 'Tap + New to register a subscriber.'
                   : 'No customers match "${_query.trim()}".',
+              action: _query.trim().isNotEmpty
+                  ? NexusSecondaryButton(
+                      label: 'Clear Search',
+                      compact: true,
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() => _query = '');
+                        _debounce?.cancel();
+                        _load();
+                      },
+                    )
+                  : null,
             )
           else
             for (final customer in _customers) ...[
@@ -345,7 +357,7 @@ class _RetailCustomersScreenState extends State<RetailCustomersScreen> {
     showNexusBottomSheet<void>(
       context,
       title: 'Register New Customer',
-      subtitle: 'Generates sequential CUS-xxxxxx subscriber code',
+      subtitle: 'A customer ID is assigned automatically',
       child: _CustomerFormSheet(
         cities: cityChoices,
         onSaved: (created) async {
@@ -470,6 +482,7 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
   Future<void> _submit() async {
     if (_saving) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final controller = NexusScope.read(context);
     final repo = controller.repository;
     final showCorporateFields = _type != 'Individual';
@@ -576,13 +589,20 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
                   TextFormField(
                     controller: _nameCtrl,
                     enabled: !_saving,
+                    maxLength: 120,
                     textInputAction: TextInputAction.next,
                     decoration: const InputDecoration(
                       hintText: 'Full name or company',
+                      counterText: '',
                     ),
-                    validator: (v) => (v == null || v.trim().isEmpty)
-                        ? 'Subscriber name is required'
-                        : null,
+                    validator: (v) {
+                      final trimmed = (v ?? '').trim();
+                      if (trimmed.isEmpty) return 'Subscriber name is required';
+                      if (trimmed.length > 120) {
+                        return 'Max 120 characters';
+                      }
+                      return null;
+                    },
                   ),
                   const SizedBox(height: 10),
                   Text('Phone', style: NexusTextStyles.caption()),
@@ -590,9 +610,13 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
                   TextFormField(
                     controller: _phoneCtrl,
                     enabled: !_saving,
+                    maxLength: 32,
                     keyboardType: TextInputType.phone,
                     textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(hintText: '+8490...'),
+                    decoration: const InputDecoration(
+                      hintText: '+8490...',
+                      counterText: '',
+                    ),
                     validator: (v) {
                       final trimmed = (v ?? '').trim();
                       if (!_phoneRegex.hasMatch(trimmed)) {
@@ -636,13 +660,22 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
                   TextFormField(
                     controller: _addressCtrl,
                     enabled: !_saving,
+                    maxLength: 240,
                     textInputAction: TextInputAction.next,
                     decoration: const InputDecoration(
                       hintText: 'Street, Ward, District',
+                      counterText: '',
                     ),
-                    validator: (v) => (v == null || v.trim().isEmpty)
-                        ? 'Installation address is required'
-                        : null,
+                    validator: (v) {
+                      final trimmed = (v ?? '').trim();
+                      if (trimmed.isEmpty) {
+                        return 'Installation address is required';
+                      }
+                      if (trimmed.length > 240) {
+                        return 'Max 240 characters';
+                      }
+                      return null;
+                    },
                   ),
                   const SizedBox(height: 10),
                   Text('Email (Optional)', style: NexusTextStyles.caption()),
@@ -650,12 +683,22 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
                   TextFormField(
                     controller: _emailCtrl,
                     enabled: !_saving,
+                    maxLength: 160,
                     keyboardType: TextInputType.emailAddress,
+                    textInputAction: showCorporateFields
+                        ? TextInputAction.next
+                        : TextInputAction.done,
                     decoration: const InputDecoration(
                       hintText: 'subscriber@example.com',
+                      counterText: '',
                     ),
+                    onFieldSubmitted:
+                        showCorporateFields ? null : (_) => _submit(),
                     validator: (v) {
                       final trimmed = (v ?? '').trim();
+                      if (trimmed.length > 160) {
+                        return 'Max 160 characters';
+                      }
                       if (trimmed.isNotEmpty &&
                           !_emailRegex.hasMatch(trimmed)) {
                         return 'Enter a valid email address';
@@ -671,8 +714,11 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
                     TextFormField(
                       controller: _contactCtrl,
                       enabled: !_saving,
+                      maxLength: 120,
+                      textInputAction: TextInputAction.next,
                       decoration: const InputDecoration(
                         hintText: 'Primary representative',
+                        counterText: '',
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -681,9 +727,13 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
                     TextFormField(
                       controller: _taxCtrl,
                       enabled: !_saving,
+                      maxLength: 32,
+                      textInputAction: TextInputAction.done,
                       decoration: const InputDecoration(
                         hintText: 'Enterprise tax registration',
+                        counterText: '',
                       ),
+                      onFieldSubmitted: (_) => _submit(),
                     ),
                   ],
                 ],
@@ -697,6 +747,7 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
                       ? 'Save Changes'
                       : 'Save Customer Profile',
               color: NexusColors.retailAccent,
+              isLoading: _saving,
               onPressed: _saving ? null : _submit,
             ),
           ],

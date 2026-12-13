@@ -32,9 +32,6 @@
         </activity>
         <!-- Default high-importance notification channel and icon for FCM -->
         <meta-data
-            android:name="firebase_messaging_installation_id_enabled"
-            android:value="true" />
-        <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="nexus_updates" />
         <meta-data

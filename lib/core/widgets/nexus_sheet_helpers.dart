@@ -10,6 +10,7 @@ Future<T?> showNexusBottomSheet<T>(
   required String title,
   String? subtitle,
   required Widget child,
+  Widget? footer,
 }) {
   return showModalBottomSheet<T>(
     context: context,
@@ -19,95 +20,124 @@ Future<T?> showNexusBottomSheet<T>(
     barrierColor: Colors.black.withValues(alpha: 0.36),
     builder: (sheetCtx) {
       final bottomInset = MediaQuery.viewInsetsOf(sheetCtx).bottom;
-      return Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(sheetCtx).height * 0.88,
-        ),
-        decoration: const BoxDecoration(
-          color: NexusColors.canvas,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-          border: Border(
-            top: BorderSide(color: Colors.white, width: 1),
+      return Padding(
+        padding: EdgeInsets.only(bottom: bottomInset),
+        child: Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(sheetCtx).height * 0.88,
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Color(0x1A000000),
-              blurRadius: 24,
-              offset: Offset(0, -6),
+          decoration: const BoxDecoration(
+            color: NexusColors.canvas,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+            border: Border(
+              top: BorderSide(color: Colors.white, width: 1),
             ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-          child: SafeArea(
-            top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Center(
-                        child: Container(
-                          width: 36,
-                          height: 5,
-                          decoration: BoxDecoration(
-                            color: const Color(0x4D3C3C43),
-                            borderRadius: BorderRadius.circular(999),
+            boxShadow: [
+              BoxShadow(
+                color: Color(0x1A000000),
+                blurRadius: 24,
+                offset: Offset(0, -6),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            child: SafeArea(
+              top: false,
+              bottom: bottomInset == 0,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 36,
+                            height: 5,
+                            decoration: BoxDecoration(
+                              color: const Color(0x4D3C3C43),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(title, style: NexusTextStyles.title2()),
-                                if (subtitle != null) ...[
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    subtitle,
-                                    style: NexusTextStyles.caption(),
-                                  ),
+                        const SizedBox(height: 12),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(title, style: NexusTextStyles.title2()),
+                                  if (subtitle != null) ...[
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      subtitle,
+                                      style: NexusTextStyles.caption(),
+                                    ),
+                                  ],
                                 ],
-                              ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton(
-                            onPressed: () => Navigator.of(sheetCtx).maybePop(),
-                            style: IconButton.styleFrom(
-                              backgroundColor: const Color(0x14767680),
-                              minimumSize: const Size(30, 30),
-                              maximumSize: const Size(30, 30),
-                              padding: EdgeInsets.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            const SizedBox(width: 8),
+                            Tooltip(
+                              message: 'Close',
+                              child: SizedBox(
+                                width: 44,
+                                height: 44,
+                                child: IconButton(
+                                  onPressed: () =>
+                                      Navigator.of(sheetCtx).maybePop(),
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 44,
+                                    height: 44,
+                                  ),
+                                  icon: Container(
+                                    width: 30,
+                                    height: 30,
+                                    decoration: const BoxDecoration(
+                                      color: Color(0x14767680),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      CupertinoIcons.xmark,
+                                      size: 15,
+                                      color: NexusColors.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
-                            icon: const Icon(
-                              CupertinoIcons.xmark,
-                              size: 15,
-                              color: NexusColors.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const Divider(height: 1, color: Color(0x12000000)),
-                Flexible(
-                  child: SingleChildScrollView(
-                    padding: EdgeInsets.fromLTRB(16, 14, 16, 20 + bottomInset),
-                    child: child,
+                  const Divider(height: 1, color: Color(0x12000000)),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+                      child: child,
+                    ),
                   ),
-                ),
-              ],
+                  if (footer != null) ...[
+                    const Divider(height: 1, color: Color(0x12000000)),
+                    Container(
+                      width: double.infinity,
+                      color: NexusColors.surface,
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                      child: footer,
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ),
@@ -125,6 +155,9 @@ void showNexusToast(
   bool isError = false,
   OverlayState? rootOverlay,
 }) {
+  if (isError) {
+    HapticFeedback.mediumImpact();
+  }
   final overlay = rootOverlay ?? Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) {
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -156,7 +189,7 @@ void showNexusToast(
             ),
           ],
         ),
-        duration: const Duration(seconds: 2),
+        duration: Duration(milliseconds: isError ? 3400 : 2600),
       ),
     );
     return;
@@ -225,7 +258,7 @@ class _NexusOverlayToastState extends State<_NexusOverlayToast>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2600),
+      duration: Duration(milliseconds: widget.isError ? 3400 : 2600),
     )..addStatusListener((status) {
         if (status == AnimationStatus.completed) {
           widget.onDismissed();
@@ -463,9 +496,9 @@ class NexusSegmentedPill<T> extends StatelessWidget {
                       onChanged(item);
                     },
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: 9,
-                        horizontal: 8,
+                      padding: EdgeInsets.symmetric(
+                        vertical: 10,
+                        horizontal: values.length >= 4 ? 4 : 8,
                       ),
                       child: AnimatedDefaultTextStyle(
                         duration: const Duration(milliseconds: 180),
@@ -478,11 +511,14 @@ class NexusSegmentedPill<T> extends StatelessWidget {
                               ? FontWeight.w700
                               : FontWeight.w500,
                         ),
-                        child: Text(
-                          labelBuilder(item),
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            labelBuilder(item),
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
                         ),
                       ),
                     ),
@@ -505,6 +541,7 @@ class NexusPrimaryButton extends StatelessWidget {
     this.color = NexusColors.publicAccent,
     this.icon,
     this.compact = false,
+    this.isLoading = false,
   });
 
   final String label;
@@ -512,19 +549,21 @@ class NexusPrimaryButton extends StatelessWidget {
   final Color color;
   final IconData? icon;
   final bool compact;
+  final bool isLoading;
 
   @override
   Widget build(BuildContext context) {
-    final enabled = onPressed != null;
+    final fill = NexusColors.buttonFill(color);
+    final enabled = onPressed != null && !isLoading;
     return SizedBox(
       width: double.infinity,
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(999),
-          boxShadow: enabled
+          boxShadow: (enabled || isLoading)
               ? [
                   BoxShadow(
-                    color: color.withValues(alpha: 0.24),
+                    color: fill.withValues(alpha: isLoading ? 0.16 : 0.24),
                     blurRadius: 14,
                     offset: const Offset(0, 6),
                   ),
@@ -532,14 +571,22 @@ class NexusPrimaryButton extends StatelessWidget {
               : null,
         ),
         child: ElevatedButton(
-          onPressed: onPressed,
+          onPressed: enabled
+              ? () {
+                  HapticFeedback.lightImpact();
+                  onPressed!();
+                }
+              : null,
           style: ElevatedButton.styleFrom(
-            backgroundColor: color,
+            backgroundColor: fill,
             foregroundColor: Colors.white,
-            disabledBackgroundColor: NexusColors.surfaceMuted,
-            disabledForegroundColor: NexusColors.textTertiary,
+            disabledBackgroundColor: isLoading
+                ? fill.withValues(alpha: 0.84)
+                : NexusColors.surfaceMuted,
+            disabledForegroundColor:
+                isLoading ? Colors.white : NexusColors.textTertiary,
             elevation: 0,
-            minimumSize: Size(0, compact ? 42 : 50),
+            minimumSize: Size(0, compact ? 44 : 50),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             padding: EdgeInsets.symmetric(
               horizontal: 18,
@@ -556,7 +603,13 @@ class NexusPrimaryButton extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              if (icon != null) ...[
+              if (isLoading) ...[
+                const CupertinoActivityIndicator(
+                  radius: 8.5,
+                  color: Colors.white,
+                ),
+                const SizedBox(width: 8),
+              ] else if (icon != null) ...[
                 Icon(icon, size: 17),
                 const SizedBox(width: 7),
               ],
@@ -595,7 +648,11 @@ class NexusSecondaryButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
-    final isDanger = foregroundColor == NexusColors.dangerText;
+    final resolvedFg = (foregroundColor == NexusColors.retailAccent ||
+            foregroundColor == NexusColors.technicalAccent)
+        ? NexusColors.readableAccent(foregroundColor)
+        : foregroundColor;
+    final isDanger = resolvedFg == NexusColors.dangerText;
     return SizedBox(
       width: double.infinity,
       child: OutlinedButton(
@@ -606,8 +663,7 @@ class NexusSecondaryButton extends StatelessWidget {
               : (isDanger
                   ? NexusColors.dangerBg.withValues(alpha: 0.55)
                   : NexusColors.surface),
-          foregroundColor:
-              !enabled ? NexusColors.textTertiary : foregroundColor,
+          foregroundColor: !enabled ? NexusColors.textTertiary : resolvedFg,
           disabledForegroundColor: NexusColors.textTertiary,
           side: !enabled
               ? const BorderSide(color: Color(0x0F000000), width: 1)
@@ -617,7 +673,7 @@ class NexusSecondaryButton extends StatelessWidget {
                       : const Color(0x1C000000),
                   width: 1,
                 ),
-          minimumSize: Size(0, compact ? 42 : 50),
+          minimumSize: Size(0, compact ? 44 : 50),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           padding: EdgeInsets.symmetric(
             horizontal: 16,
@@ -627,7 +683,7 @@ class NexusSecondaryButton extends StatelessWidget {
             borderRadius: BorderRadius.circular(999),
           ),
           textStyle: NexusTextStyles.bodyMedium(
-            color: !enabled ? NexusColors.textTertiary : foregroundColor,
+            color: !enabled ? NexusColors.textTertiary : resolvedFg,
           ).copyWith(
             fontWeight: FontWeight.w600,
           ),

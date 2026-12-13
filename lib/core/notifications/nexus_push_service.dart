@@ -104,6 +104,8 @@ class NexusPushService {
   Future<void> _topicQueue = Future<void>.value();
   String? _pendingRoute;
   void Function(String route)? _onOpenRoute;
+  void Function(RemoteMessage message)? _onForegroundMessage;
+  bool Function()? _shouldSuppressForegroundBanner;
 
   StreamSubscription<RemoteMessage>? _foregroundSub;
   StreamSubscription<RemoteMessage>? _openedAppSub;
@@ -111,6 +113,16 @@ class NexusPushService {
 
   String? get currentToken => tokenNotifier.value;
   bool get isAvailable => _available;
+  String? get pendingRoute => _pendingRoute;
+
+  /// Resolves the FCM role topic for [role] (`null` for public/customer).
+  @visibleForTesting
+  static String? roleTopicFor(NexusRole role) {
+    if (role == NexusRole.public || role == NexusRole.customer) {
+      return null;
+    }
+    return 'nexus_role_${role.name.toLowerCase()}';
+  }
 
   /// Validates that an incoming push deep-link route targets a known in-app section.
   @visibleForTesting
@@ -119,11 +131,38 @@ class NexusPushService {
     final trimmed = route.trim();
     if (trimmed.isEmpty ||
         !trimmed.startsWith('/') ||
-        trimmed.startsWith('//')) {
+        trimmed.startsWith('//') ||
+        trimmed.contains(r'\')) {
       return null;
     }
+    final rawPath = trimmed.split(RegExp(r'[?#]')).first;
+    try {
+      for (final segment in rawPath.split('/')) {
+        final decoded = Uri.decodeComponent(segment).trim();
+        if (decoded == '.' ||
+            decoded == '..' ||
+            decoded.contains('/') ||
+            decoded.contains(r'\')) {
+          return null;
+        }
+      }
+    } catch (_) {
+      return null;
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || uri.hasScheme || uri.hasAuthority) {
+      return null;
+    }
+    var normalized = trimmed;
+    var normalizedPath = uri.path;
+    if (normalizedPath == '/customer/billing' ||
+        normalizedPath.startsWith('/customer/billing/')) {
+      normalizedPath =
+          '/customer/bills${normalizedPath.substring('/customer/billing'.length)}';
+      normalized = uri.replace(path: normalizedPath).toString();
+    }
     for (final prefix in _allowedRoutePrefixes) {
-      if (trimmed.startsWith(prefix)) return trimmed;
+      if (normalizedPath.startsWith(prefix)) return normalized;
     }
     return null;
   }
@@ -161,7 +200,8 @@ class NexusPushService {
       await androidPlugin?.createNotificationChannel(_androidChannel);
 
       final messaging = FirebaseMessaging.instance;
-      _tokenRefreshSub = messaging.onRegistered.listen(_updateToken);
+      // ignore: deprecated_member_use
+      _tokenRefreshSub = messaging.onTokenRefresh.listen(_updateToken);
       _foregroundSub =
           FirebaseMessaging.onMessage.listen(_handleForegroundMessage);
       _openedAppSub =
@@ -207,9 +247,11 @@ class NexusPushService {
       );
 
       try {
-        await messaging.register();
+        // ignore: deprecated_member_use
+        final token = await messaging.getToken();
+        _updateToken(token);
       } catch (e) {
-        debugPrint('[NexusPush] FCM register skipped: $e');
+        debugPrint('[NexusPush] FCM token fetch skipped: $e');
       }
 
       if (!_initialMessageChecked) {
@@ -237,6 +279,23 @@ class NexusPushService {
     }
   }
 
+  /// Registers a foreground FCM listener and optional banner suppression predicate
+  /// (e.g. suppress duplicate Android heads-up banners while authenticated SSE toasts are active).
+  void attachForegroundHandler({
+    void Function(RemoteMessage message)? onMessage,
+    bool Function()? shouldSuppressBanner,
+  }) {
+    _onForegroundMessage = onMessage;
+    _shouldSuppressForegroundBanner = shouldSuppressBanner;
+  }
+
+  /// Consumes any buffered launch route (e.g. from a cold-launch push tap) without dispatching immediately.
+  String? takePendingRoute() {
+    final route = _pendingRoute;
+    _pendingRoute = null;
+    return route;
+  }
+
   /// Serializes role-specific FCM topic subscription transitions (`nexus_role_*`)
   /// when signing in, switching roles, or signing out.
   Future<void> syncRoleTopic(NexusRole role) {
@@ -248,9 +307,7 @@ class NexusPushService {
 
   Future<void> _applyDesiredRoleTopic() async {
     if (!_available) return;
-    final targetTopic = _desiredRole == NexusRole.public
-        ? null
-        : 'nexus_role_${_desiredRole.name.toLowerCase()}';
+    final targetTopic = roleTopicFor(_desiredRole);
     if (targetTopic == _subscribedRoleTopic) return;
 
     final previousTopic = _subscribedRoleTopic;
@@ -274,6 +331,11 @@ class NexusPushService {
   }
 
   Future<void> _handleForegroundMessage(RemoteMessage message) async {
+    _onForegroundMessage?.call(message);
+    if (_shouldSuppressForegroundBanner?.call() == true) {
+      return;
+    }
+
     final notification = message.notification;
     final title = notification?.title ?? message.data['title']?.toString();
     final body = notification?.body ?? message.data['body']?.toString();
@@ -360,6 +422,8 @@ class NexusPushService {
     _openedAppSub = null;
     _tokenRefreshSub = null;
     _onOpenRoute = null;
+    _onForegroundMessage = null;
+    _shouldSuppressForegroundBanner = null;
     _initialized = false;
     _activated = false;
     _available = false;

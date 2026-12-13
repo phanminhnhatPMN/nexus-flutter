@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/network/nexus_api_client.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
@@ -50,6 +51,7 @@ class _RecordPaymentForm extends StatefulWidget {
 }
 
 class _RecordPaymentFormState extends State<_RecordPaymentForm> {
+  final _formKey = GlobalKey<FormState>();
   late final TextEditingController _amountController;
   late final TextEditingController _referenceController;
   late final TextEditingController _noteController;
@@ -92,6 +94,8 @@ class _RecordPaymentFormState extends State<_RecordPaymentForm> {
 
   Future<void> _submit() async {
     if (_submitting) return;
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final controller = NexusScope.read(context);
     if (!controller.isAuthenticated) {
       showNexusToast(context, 'Sign in to continue.', isError: true);
@@ -196,162 +200,220 @@ class _RecordPaymentFormState extends State<_RecordPaymentForm> {
     }
   }
 
+  Widget _buildMethodChip(String method, Color readableAccent) {
+    final selected = _method == method;
+    return ChoiceChip(
+      label: SizedBox(
+        width: double.infinity,
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(friendlyMethodLabel(method)),
+          ),
+        ),
+      ),
+      selected: selected,
+      showCheckmark: false,
+      backgroundColor: NexusColors.surface,
+      selectedColor: widget.accentColor.withValues(alpha: 0.14),
+      shape: const StadiumBorder(),
+      side: BorderSide(
+        color: selected
+            ? widget.accentColor.withValues(alpha: 0.45)
+            : NexusColors.borderSubtle,
+        width: selected ? 1.2 : 0.8,
+      ),
+      labelStyle: NexusTextStyles.caption(
+        color: selected ? readableAccent : NexusColors.textPrimary,
+      ).copyWith(
+        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+      ),
+      onSelected: _submitting
+          ? null
+          : (_) {
+              HapticFeedback.selectionClick();
+              setState(() {
+                _method = method;
+                _refreshOperationId();
+              });
+            },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final parsedPreview = double.tryParse(_amountController.text.trim());
-    final amountLabel = parsedPreview != null && parsedPreview.isFinite
-        ? formatUsd(parsedPreview)
-        : '\$${_amountController.text}';
+    final hasValidAmount =
+        parsedPreview != null && parsedPreview.isFinite && parsedPreview > 0;
     final readableAccent = NexusColors.readableAccent(widget.accentColor);
 
     return PopScope(
       canPop: !_submitting,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          NexusSegmentedPill<bool>(
-            values: const [true, false],
-            selected: _fullBalance,
-            accentColor: widget.accentColor,
-            labelBuilder: (isFull) =>
-                isFull ? 'Full Balance' : 'Partial Amount',
-            onChanged: (val) {
-              if (_submitting) return;
-              setState(() {
-                _fullBalance = val;
-                if (val) {
-                  _amountController.text =
-                      widget.account.currentDue.toStringAsFixed(2);
-                }
-                _refreshOperationId();
-              });
-            },
-          ),
-          const SizedBox(height: 14),
-          BentoCard(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Amount (USD)', style: NexusTextStyles.caption()),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _amountController,
-                  enabled: !_fullBalance && !_submitting,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  style: NexusTextStyles.monoCode(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w700,
-                    color: NexusColors.textPrimary,
-                  ),
-                  decoration: InputDecoration(
-                    prefixText: '\$ ',
-                    prefixStyle: NexusTextStyles.monoCode(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                      color: NexusColors.textSecondary,
-                    ),
-                    suffixIcon: _fullBalance
-                        ? const Icon(
-                            CupertinoIcons.lock_fill,
-                            size: 14,
-                            color: NexusColors.textTertiary,
-                          )
-                        : null,
-                  ),
-                  onChanged: (_) {
-                    setState(_refreshOperationId);
-                  },
-                ),
-                if (widget.channel != 'CustomerPortal') ...[
-                  const SizedBox(height: 12),
-                  Text('Payment Method', style: NexusTextStyles.caption()),
+      child: Form(
+        key: _formKey,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            NexusSegmentedPill<bool>(
+              values: const [true, false],
+              selected: _fullBalance,
+              accentColor: widget.accentColor,
+              labelBuilder: (isFull) =>
+                  isFull ? 'Full Balance' : 'Partial Amount',
+              onChanged: (val) {
+                if (_submitting) return;
+                setState(() {
+                  _fullBalance = val;
+                  if (val) {
+                    _amountController.text =
+                        widget.account.currentDue.toStringAsFixed(2);
+                  }
+                  _refreshOperationId();
+                });
+              },
+            ),
+            const SizedBox(height: 14),
+            BentoCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Amount (USD)', style: NexusTextStyles.caption()),
                   const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      for (final m in const [
-                        'Cash',
-                        'BankTransfer',
-                        'Card',
-                        'Cheque',
-                      ])
-                        ChoiceChip(
-                          label: Text(friendlyMethodLabel(m)),
-                          selected: _method == m,
-                          showCheckmark: false,
-                          backgroundColor: NexusColors.surface,
-                          selectedColor:
-                              widget.accentColor.withValues(alpha: 0.14),
-                          shape: const StadiumBorder(),
-                          side: BorderSide(
-                            color: _method == m
-                                ? widget.accentColor.withValues(alpha: 0.45)
-                                : NexusColors.borderSubtle,
-                            width: _method == m ? 1.2 : 0.8,
-                          ),
-                          labelStyle: NexusTextStyles.caption(
-                            color: _method == m
-                                ? readableAccent
-                                : NexusColors.textPrimary,
-                          ).copyWith(
-                            fontWeight: _method == m
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                          ),
-                          onSelected: _submitting
-                              ? null
-                              : (_) {
-                                  setState(() {
-                                    _method = m;
-                                    _refreshOperationId();
-                                  });
-                                },
-                        ),
+                  TextFormField(
+                    controller: _amountController,
+                    enabled: !_fullBalance && !_submitting,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    textInputAction: widget.channel != 'CustomerPortal'
+                        ? TextInputAction.next
+                        : TextInputAction.done,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(
+                        RegExp(r'^\d*\.?\d{0,2}'),
+                      ),
                     ],
+                    style: NexusTextStyles.monoCode(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                      color: NexusColors.textPrimary,
+                    ),
+                    decoration: InputDecoration(
+                      hintText: '0.00',
+                      prefixText: '\$ ',
+                      prefixStyle: NexusTextStyles.monoCode(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        color: NexusColors.textSecondary,
+                      ),
+                      suffixIcon: _fullBalance
+                          ? const Icon(
+                              CupertinoIcons.lock_fill,
+                              size: 14,
+                              color: NexusColors.textTertiary,
+                            )
+                          : null,
+                    ),
+                    validator: (v) {
+                      final parsed = double.tryParse((v ?? '').trim());
+                      if (parsed == null || !parsed.isFinite || parsed <= 0) {
+                        return 'Enter a valid positive payment amount';
+                      }
+                      if (!_hasAtMostTwoDecimals(parsed)) {
+                        return 'Use at most 2 decimal places';
+                      }
+                      if (parsed > widget.account.currentDue) {
+                        return 'Exceeds due balance (${formatUsd(widget.account.currentDue)})';
+                      }
+                      return null;
+                    },
+                    onChanged: (_) {
+                      setState(_refreshOperationId);
+                    },
                   ),
+                  if (widget.channel != 'CustomerPortal') ...[
+                    const SizedBox(height: 12),
+                    Text('Payment Method', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    Column(
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _buildMethodChip('Cash', readableAccent),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _buildMethodChip(
+                                  'BankTransfer', readableAccent),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _buildMethodChip('Card', readableAccent),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _buildMethodChip('Cheque', readableAccent),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Reference (Optional)',
+                      style: NexusTextStyles.caption(),
+                    ),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _referenceController,
+                      enabled: !_submitting,
+                      maxLength: 100,
+                      textInputAction: TextInputAction.next,
+                      style: NexusTextStyles.monoCode(fontSize: 13.5),
+                      decoration: const InputDecoration(
+                        hintText: 'POS / Bank slip reference',
+                        counterText: '',
+                      ),
+                      onChanged: (_) => _refreshOperationId(),
+                    ),
+                  ],
                   const SizedBox(height: 12),
-                  Text(
-                    'Reference (Optional)',
-                    style: NexusTextStyles.caption(),
-                  ),
+                  Text('Payment Note', style: NexusTextStyles.caption()),
                   const SizedBox(height: 6),
-                  TextField(
-                    controller: _referenceController,
+                  TextFormField(
+                    controller: _noteController,
                     enabled: !_submitting,
-                    style: NexusTextStyles.monoCode(fontSize: 13.5),
+                    maxLength: 250,
+                    textInputAction: TextInputAction.done,
                     decoration: const InputDecoration(
-                      hintText: 'POS / Bank slip reference',
+                      hintText: 'Reference or note',
+                      counterText: '',
                     ),
                     onChanged: (_) => _refreshOperationId(),
+                    onFieldSubmitted: (_) => _submit(),
                   ),
                 ],
-                const SizedBox(height: 12),
-                Text('Payment Note', style: NexusTextStyles.caption()),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _noteController,
-                  enabled: !_submitting,
-                  decoration: const InputDecoration(
-                    hintText: 'Reference or note',
-                  ),
-                  onChanged: (_) => _refreshOperationId(),
-                ),
-              ],
+              ),
             ),
-          ),
-          const SizedBox(height: 14),
-          NexusPrimaryButton(
-            label: _submitting
-                ? 'Recording Payment...'
-                : 'Confirm $amountLabel Payment',
-            color: widget.accentColor,
-            icon: CupertinoIcons.checkmark_shield_fill,
-            onPressed: _submitting ? null : _submit,
-          ),
-        ],
+            const SizedBox(height: 14),
+            NexusPrimaryButton(
+              label: _submitting
+                  ? 'Recording Payment...'
+                  : hasValidAmount
+                      ? 'Confirm ${formatUsd(parsedPreview)} Payment'
+                      : 'Confirm Payment',
+              color: widget.accentColor,
+              icon: CupertinoIcons.checkmark_shield_fill,
+              isLoading: _submitting,
+              onPressed: (_submitting || !hasValidAmount) ? null : _submit,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -369,10 +431,14 @@ Future<void> showCurrentInvoiceSheet(
       account.invoices.isNotEmpty ? account.invoices.first : null;
   final canPay = paymentChannel != null && currentInv != null && account.isPayable;
 
+  final isStaffChannel =
+      paymentChannel == 'RetailOutlet' || paymentChannel == 'CityOffice';
+
   return showNexusBottomSheet<void>(
     context,
     title: currentInv != null ? 'Current Invoice' : account.customerName,
-    subtitle: '${formatAccountId(account.accountId)} · ${account.planName}',
+    subtitle:
+        '${account.customerName} · ${formatAccountId(account.accountId)} · ${account.planName}',
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -466,7 +532,9 @@ Future<void> showCurrentInvoiceSheet(
             if (canPay) ...[
               Expanded(
                 child: NexusPrimaryButton(
-                  label: 'Pay ${formatUsd(account.currentDue)}',
+                  label: isStaffChannel
+                      ? 'Record ${formatUsd(account.currentDue)}'
+                      : 'Pay ${formatUsd(account.currentDue)}',
                   compact: true,
                   color: accentColor,
                   icon: CupertinoIcons.creditcard_fill,
@@ -615,7 +683,7 @@ class _PaymentHistoryRow extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            '${friendlyChannelLabel(pay.channel)} · ${pay.invoiceNumber} · ${pay.paidAt}',
+            '${friendlyChannelLabel(pay.channel)} · ${pay.invoiceNumber} · ${formatLocalTimestamp(pay.paidAt)}',
             style: NexusTextStyles.caption(),
           ),
           if (pay.note.isNotEmpty) ...[

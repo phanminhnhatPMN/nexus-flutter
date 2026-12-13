@@ -6,6 +6,7 @@ import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
 import 'package:app_nexus_service/core/theme/nexus_theme.dart';
 import 'package:app_nexus_service/core/widgets/activity_ring.dart';
 import 'package:app_nexus_service/core/widgets/bento_card.dart';
+import 'package:app_nexus_service/core/widgets/liquid_glass_nav_bar.dart';
 import 'package:app_nexus_service/core/widgets/nexus_sheet_helpers.dart';
 import 'package:app_nexus_service/core/widgets/page_header.dart';
 import 'package:app_nexus_service/core/widgets/status_pill.dart';
@@ -93,19 +94,16 @@ class _CustomerBillsScreenState extends State<CustomerBillsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      bottom: false,
-      child: RefreshIndicator(
-        onRefresh: _loadBilling,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 114),
-          children: [
-            const NexusPageHeader(
-              title: 'Bills',
-              subtitle: 'Invoices, 12.24% Tax & Online Settlement',
-              role: NexusRole.customer,
-            ),
+    return RefreshIndicator(
+      color: NexusColors.customerAccent,
+      onRefresh: _loadBilling,
+      child: NexusScrollBody(
+        children: [
+          const NexusPageHeader(
+            title: 'Bills',
+            subtitle: 'Monthly invoices & online payments',
+            role: NexusRole.customer,
+          ),
             if (_loading && _accounts.isEmpty) ...[
               const BentoLoadingCard(),
               const SizedBox(height: 12),
@@ -118,7 +116,7 @@ class _CustomerBillsScreenState extends State<CustomerBillsScreen> {
               ),
               const SizedBox(height: 12),
             ],
-            if (_accounts.isEmpty && !_loading)
+            if (_accounts.isEmpty && !_loading && _error == null)
               const BentoEmptyCard(
                 icon: CupertinoIcons.doc_plaintext,
                 iconColor: NexusColors.customerAccent,
@@ -143,6 +141,8 @@ class _CustomerBillsScreenState extends State<CustomerBillsScreen> {
                         badges: [
                           ServiceTypeBadge(type: account.type),
                           StatusPill.forStatus(account.invoiceStatus),
+                          if (account.connectionStatus != 'Active')
+                            StatusPill.forStatus(account.connectionStatus),
                         ],
                         trailing: const BentoChevronCircle(),
                       ),
@@ -160,14 +160,22 @@ class _CustomerBillsScreenState extends State<CustomerBillsScreen> {
                       Row(
                         children: [
                           NexusActivityRing(
-                            progress: account.paymentProgress,
-                            color: account.isPayable
-                                ? NexusColors.customerAccentBright
-                                : NexusColors.successText,
+                            progress: account.invoiceStatus == 'NotBilled'
+                                ? 0.0
+                                : account.paymentProgress,
+                            color: account.invoiceStatus == 'NotBilled'
+                                ? NexusColors.textTertiary
+                                : (account.isPayable
+                                    ? NexusColors.customerAccentBright
+                                    : NexusColors.successText),
                             size: 74,
                             strokeWidth: 8,
-                            centerLabel:
-                                '${(account.paymentProgress * 100).round()}%',
+                            centerIcon: account.invoiceStatus == 'NotBilled'
+                                ? CupertinoIcons.clock
+                                : null,
+                            centerLabel: account.invoiceStatus == 'NotBilled'
+                                ? null
+                                : '${(account.paymentProgress * 100).round()}%',
                           ),
                           const SizedBox(width: 16),
                           Expanded(
@@ -196,6 +204,18 @@ class _CustomerBillsScreenState extends State<CustomerBillsScreen> {
                                   'Total ${formatUsd(account.currentTotal)} · Paid ${formatUsd(account.currentPaid)}',
                                   style: NexusTextStyles.caption(),
                                 ),
+                                if (account.isPayable &&
+                                    account.dueDate != null &&
+                                    account.dueDate!.trim().isNotEmpty &&
+                                    account.dueDate!.trim() != '—') ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Due ${formatLocalTimestamp(account.dueDate)}',
+                                    style: NexusTextStyles.caption(
+                                      color: NexusColors.dangerText,
+                                    ).copyWith(fontWeight: FontWeight.w600),
+                                  ),
+                                ],
                                 const SizedBox(height: 6),
                                 Container(
                                   padding: const EdgeInsets.symmetric(
@@ -247,7 +267,11 @@ class _CustomerBillsScreenState extends State<CustomerBillsScreen> {
                                       : 'Paid in Full'),
                               compact: true,
                               color: NexusColors.customerAccent,
-                              icon: CupertinoIcons.creditcard_fill,
+                              icon: account.isPayable
+                                  ? CupertinoIcons.creditcard_fill
+                                  : (account.invoiceStatus == 'NotBilled'
+                                      ? CupertinoIcons.clock
+                                      : CupertinoIcons.checkmark_seal_fill),
                               onPressed: account.isPayable
                                   ? () => showRecordPaymentSheet(
                                         context,
@@ -274,8 +298,7 @@ class _CustomerBillsScreenState extends State<CustomerBillsScreen> {
                 ),
                 const SizedBox(height: 12),
               ],
-          ],
-        ),
+        ],
       ),
     );
   }

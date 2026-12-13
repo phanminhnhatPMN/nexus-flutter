@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -162,14 +164,51 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
     final pendingPlanChanges =
         _planChanges.where((p) => p.status == 'Pending').length;
 
+    final activeConns =
+        _connections.where((c) => c.status == 'Active').toList();
+    final bbActive =
+        activeConns.where((c) => c.type == ServiceType.broadband).length;
+    final duActive =
+        activeConns.where((c) => c.type == ServiceType.dialUp).length;
+    final llActive =
+        activeConns.where((c) => c.type == ServiceType.landline).length;
+    final maxConnBucket = math.max(bbActive, math.max(duActive, llActive));
+    final connectionBars = maxConnBucket == 0
+        ? const [0.0, 0.0, 0.0]
+        : [
+            bbActive / maxConnBucket,
+            duActive / maxConnBucket,
+            llActive / maxConnBucket,
+          ];
+
+    final stageCounts = <int>[
+      _orders
+          .where((o) =>
+              o.status == 'Pending' || o.status == 'PendingInitialBilling')
+          .length,
+      _orders.where((o) => o.status == 'SurveyPending').length,
+      _orders.where((o) => o.status == 'SurveySubmitted').length,
+      _orders.where((o) => o.status == 'PendingFinalBilling').length,
+      _orders
+          .where((o) =>
+              o.status == 'ReadyForInstallation' ||
+              o.status == 'InstallationSubmitted')
+          .length,
+      _orders.where((o) => o.status == 'Connected').length,
+    ];
+    final maxOrderBucket = stageCounts.reduce(math.max);
+    final orderBars = maxOrderBucket == 0
+        ? const [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        : stageCounts.map((c) => c / maxOrderBucket).toList();
+
     return RefreshIndicator(
       color: NexusColors.adminAccent,
       onRefresh: _load,
       child: NexusScrollBody(
         children: [
           const NexusPageHeader(
-            title: 'Executive',
-            subtitle: 'Read-Only Overview & Stock Alerts',
+            title: 'Overview',
+            subtitle: 'Network health, orders & inventory',
             role: NexusRole.admin,
           ),
           if (_loading && !_hasLoaded)
@@ -187,11 +226,11 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
                 children: [
                   Expanded(
                     child: BentoMetricTile(
-                      title: 'Active Lines',
-                      value: '$activeConnCount acct',
-                      subtitle: '$activeLinesTotal provisioned lines online',
+                      title: 'Active Accounts',
+                      value: '$activeConnCount',
+                      subtitle: '${formatLineCount(activeLinesTotal)} online',
                       accentColor: NexusColors.successText,
-                      bars: const [0.4, 0.55, 0.65, 0.72, 0.9, 1.0],
+                      bars: connectionBars,
                       onTap: () => context.go('/admin/directory'),
                     ),
                   ),
@@ -203,7 +242,7 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
                           '$activeOrdersCount ${activeOrdersCount == 1 ? 'order' : 'orders'}',
                       subtitle: 'In progress across workflow',
                       accentColor: NexusColors.warningText,
-                      bars: const [0.55, 0.7, 0.5, 0.85, 0.45, 0.35],
+                      bars: orderBars,
                     ),
                   ),
                 ],
@@ -217,7 +256,8 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
                   Expanded(
                     child: BentoMetricTile(
                       title: 'Stock Shortage',
-                      value: '${alertItems.length} SKUs',
+                      value:
+                          '${alertItems.length} ${alertItems.length == 1 ? 'item' : 'items'}',
                       subtitle: 'Low stock or demand shortfall',
                       accentColor: alertItems.isEmpty
                           ? NexusColors.successText
@@ -256,7 +296,7 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'All hardware SKUs meet stock and committed demand levels.',
+                        'All hardware items meet stock and committed demand levels.',
                         style: NexusTextStyles.bodyMedium(
                           color: NexusColors.successText,
                         ),
@@ -350,7 +390,7 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
               ),
             const SizedBox(height: 12),
             BentoCard(
-              onTap: () => context.go('/admin/catalog'),
+              onTap: () => context.go('/admin/catalog?tab=plan-changes'),
               child: Row(
                 children: [
                   Container(

@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
 import 'package:app_nexus_service/core/theme/nexus_theme.dart';
@@ -112,8 +113,9 @@ class _TechLeadReviewScreenState extends State<TechLeadReviewScreen> {
         order: order,
         onReviewed: (decision, updated) {
           final msg = switch (decision) {
-            'Approved' =>
-              'Approved ${updated.code} · ${formatUsd(updated.additionalChargeTotal)} extra charge',
+            'Approved' => updated.additionalChargeTotal > 0
+                ? 'Approved · Moved to Final Payment'
+                : 'Approved (\$0 extra) · Ready for Installation',
             'RejectedForResurvey' => 'Sent ${updated.code} back for re-survey',
             _ => 'Marked ${updated.code} as not feasible',
           };
@@ -193,6 +195,9 @@ class _ReviewQueueCard extends StatelessWidget {
           (survey?.proposedInstallationFee ?? 0) +
           proposedMatTotal,
     );
+    final proposedTax = computeNexusServiceTax(proposedSubtotal);
+    final proposedTotal = roundUsd(proposedSubtotal + proposedTax);
+    final matCount = survey?.materials.length ?? 0;
 
     return BentoCard(
       onTap: onTap,
@@ -253,14 +258,20 @@ class _ReviewQueueCard extends StatelessWidget {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Text('Proposed', style: NexusTextStyles.caption()),
+                  Text('Est. Total', style: NexusTextStyles.caption()),
                   const SizedBox(height: 2),
                   Text(
-                    formatUsd(proposedSubtotal),
+                    formatUsd(proposedTotal),
                     style: NexusTextStyles.metricHero(
                       fontSize: 18,
                       color: NexusColors.techLeadAccent,
                     ),
+                  ),
+                  Text(
+                    'incl. 12.24% tax',
+                    style: NexusTextStyles.caption(
+                      color: NexusColors.textTertiary,
+                    ).copyWith(fontSize: 10.5),
                   ),
                 ],
               ),
@@ -268,7 +279,7 @@ class _ReviewQueueCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            '${order.planName} · ${survey?.materials.length ?? 0} material(s)',
+            '${order.planName} · ${matCount == 1 ? '1 material' : '$matCount materials'}',
             style: NexusTextStyles.caption(),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
@@ -377,6 +388,7 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
 
   Future<void> _submit() async {
     if (_submitting) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     if (_decision == 'Approved' && !_canApprove) {
       showNexusToast(
         context,
@@ -405,20 +417,26 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
     if (_decision == 'Approved') {
       final rawEq = _equipFeeController.text.trim();
       final eq = rawEq.isEmpty ? 0.0 : double.tryParse(rawEq);
-      if (eq == null || eq < 0 || !hasAtMostTwoDecimals(eq)) {
+      if (eq == null ||
+          !hasAtMostTwoDecimals(eq) ||
+          eq < 0 ||
+          eq > 9999999999.99) {
         showNexusToast(
           context,
-          'Enter a valid equipment fee (>= 0, max 2 decimals).',
+          'Enter a valid equipment fee (up to 2 decimals).',
           isError: true,
         );
         return;
       }
       final rawInst = _installFeeController.text.trim();
       final inst = rawInst.isEmpty ? 0.0 : double.tryParse(rawInst);
-      if (inst == null || inst < 0 || !hasAtMostTwoDecimals(inst)) {
+      if (inst == null ||
+          !hasAtMostTwoDecimals(inst) ||
+          inst < 0 ||
+          inst > 9999999999.99) {
         showNexusToast(
           context,
-          'Enter a valid installation fee (>= 0, max 2 decimals).',
+          'Enter a valid installation fee (up to 2 decimals).',
           isError: true,
         );
         return;
@@ -434,11 +452,12 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
             q < 0 ||
             q > 99999999.99 ||
             p == null ||
+            !hasAtMostTwoDecimals(p) ||
             p < 0 ||
-            !hasAtMostTwoDecimals(p)) {
+            p > 9999999999.99) {
           showNexusToast(
             context,
-            'Enter valid quantity (0–99999999.99) and price (max 2 decimals) for ${entry.item.itemName}.',
+            'Enter valid quantity and price (up to 2 decimals) for ${entry.item.itemName}.',
             isError: true,
           );
           return;
@@ -537,7 +556,7 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
                 if (survey != null) ...[
                   const SizedBox(height: 4),
                   Text(
-                    'By ${survey.surveyedBy} · ${survey.surveyedAt}',
+                    'By ${survey.surveyedBy} · ${formatLocalTimestamp(survey.surveyedAt)}',
                     style: NexusTextStyles.caption(),
                   ),
                   const SizedBox(height: 6),
@@ -602,19 +621,9 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
             ),
           ],
           const SizedBox(height: 12),
-          NexusSegmentedPill<String>(
-            values: const ['Approved', 'RejectedForResurvey', 'NotFeasible'],
+          _ReviewDecisionSegmentedPill(
             selected: _decision,
-            accentColor: _decision == 'Approved'
-                ? NexusColors.techLeadAccent
-                : (_decision == 'RejectedForResurvey'
-                    ? NexusColors.warningText
-                    : NexusColors.dangerText),
-            labelBuilder: (v) => switch (v) {
-              'Approved' => 'Approve',
-              'RejectedForResurvey' => 'Re-Survey',
-              _ => 'Not Feasible',
-            },
+            canApprove: _canApprove,
             onChanged: (v) {
               if (_submitting) return;
               if (v == 'Approved' && !_canApprove) {
@@ -649,10 +658,16 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
                             TextField(
                               controller: _equipFeeController,
                               enabled: !_submitting,
+                              textInputAction: TextInputAction.next,
                               keyboardType:
                                   const TextInputType.numberWithOptions(
                                 decimal: true,
                               ),
+                              inputFormatters: [
+                                FilteringTextInputFormatter.allow(
+                                  RegExp(r'^\d*\.?\d{0,2}'),
+                                ),
+                              ],
                               style: NexusTextStyles.monoCode(fontSize: 14),
                               decoration:
                                   const InputDecoration(prefixText: '\$ '),
@@ -673,10 +688,19 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
                             TextField(
                               controller: _installFeeController,
                               enabled: !_submitting,
+                              textInputAction:
+                                  _materialControllers.isEmpty
+                                      ? TextInputAction.next
+                                      : TextInputAction.next,
                               keyboardType:
                                   const TextInputType.numberWithOptions(
                                 decimal: true,
                               ),
+                              inputFormatters: [
+                                FilteringTextInputFormatter.allow(
+                                  RegExp(r'^\d*\.?\d{0,2}'),
+                                ),
+                              ],
                               style: NexusTextStyles.monoCode(fontSize: 14),
                               decoration:
                                   const InputDecoration(prefixText: '\$ '),
@@ -741,6 +765,7 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
                   TextField(
                     controller: _reviewNoteController,
                     enabled: !_submitting,
+                    textInputAction: TextInputAction.done,
                     maxLines: 2,
                     decoration: const InputDecoration(
                       hintText: 'Pricing or installation remarks...',
@@ -769,6 +794,7 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
                   TextField(
                     controller: _reviewNoteController,
                     enabled: !_submitting,
+                    textInputAction: TextInputAction.done,
                     maxLines: 3,
                     decoration: InputDecoration(
                       hintText: _decision == 'RejectedForResurvey'
@@ -781,21 +807,22 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
             ),
           const SizedBox(height: 14),
           NexusPrimaryButton(
-            label: _submitting
-                ? 'Saving...'
-                : switch (_decision) {
-                    'Approved' => 'Approve & Lock Price',
-                    'RejectedForResurvey' => 'Send Back for Re-Survey',
-                    _ => 'Mark Not Feasible',
-                  },
+            label: switch (_decision) {
+              'Approved' => 'Approve & Lock Price',
+              'RejectedForResurvey' => 'Send Back for Re-Survey',
+              _ => 'Mark Not Feasible',
+            },
+            isLoading: _submitting,
             color: _decision == 'Approved'
                 ? NexusColors.techLeadAccent
                 : (_decision == 'RejectedForResurvey'
                     ? NexusColors.warningText
                     : NexusColors.dangerText),
-            icon: _decision == 'Approved'
-                ? CupertinoIcons.checkmark_shield_fill
-                : CupertinoIcons.arrow_uturn_left_circle_fill,
+            icon: switch (_decision) {
+              'Approved' => CupertinoIcons.checkmark_shield_fill,
+              'RejectedForResurvey' => CupertinoIcons.arrow_uturn_left_circle_fill,
+              _ => CupertinoIcons.xmark_octagon_fill,
+            },
             onPressed: _submitting ? null : _submit,
           ),
         ],
@@ -821,6 +848,138 @@ class _MaterialEditControllers {
   }
 }
 
+class _ReviewDecisionSegmentedPill extends StatelessWidget {
+  const _ReviewDecisionSegmentedPill({
+    required this.selected,
+    required this.canApprove,
+    required this.onChanged,
+  });
+
+  final String selected;
+  final bool canApprove;
+  final ValueChanged<String> onChanged;
+
+  static const _options = ['Approved', 'RejectedForResurvey', 'NotFeasible'];
+
+  @override
+  Widget build(BuildContext context) {
+    final safeIdx = _options.indexOf(selected).clamp(0, _options.length - 1);
+    final alignX = -1.0 + (2.0 * safeIdx / (_options.length - 1));
+    final accentColor = selected == 'Approved'
+        ? NexusColors.techLeadAccent
+        : (selected == 'RejectedForResurvey'
+            ? NexusColors.warningText
+            : NexusColors.dangerText);
+    final selectedFg = NexusColors.readableAccent(accentColor);
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: NexusColors.segmentedTrack,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: const Color(0x0A000000), width: 0.5),
+      ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: AnimatedAlign(
+              alignment: Alignment(alignX, 0),
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              child: FractionallySizedBox(
+                widthFactor: 1 / _options.length,
+                heightFactor: 1.0,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: NexusColors.surface,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: const Color(0x0F000000),
+                      width: 0.5,
+                    ),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x14000000),
+                        blurRadius: 8,
+                        offset: Offset(0, 3),
+                      ),
+                      BoxShadow(
+                        color: Color(0x0A000000),
+                        blurRadius: 1,
+                        offset: Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              for (final item in _options)
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (item != selected && (item != 'Approved' || canApprove)) {
+                        HapticFeedback.selectionClick();
+                      }
+                      onChanged(item);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 10,
+                        horizontal: 6,
+                      ),
+                      child: Opacity(
+                        opacity: (item == 'Approved' && !canApprove) ? 0.45 : 1.0,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (item == 'Approved' && !canApprove) ...[
+                                const Icon(
+                                  CupertinoIcons.lock_fill,
+                                  size: 11,
+                                  color: NexusColors.textSecondary,
+                                ),
+                                const SizedBox(width: 4),
+                              ],
+                              Text(
+                                switch (item) {
+                                  'Approved' => 'Approve',
+                                  'RejectedForResurvey' => 'Re-Survey',
+                                  _ => 'Not Feasible',
+                                },
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: NexusTextStyles.caption(
+                                  color: item == selected
+                                      ? selectedFg
+                                      : NexusColors.textSecondary,
+                                ).copyWith(
+                                  fontWeight: item == selected
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _MaterialOverrideRow extends StatelessWidget {
   const _MaterialOverrideRow({
     required this.entry,
@@ -830,8 +989,19 @@ class _MaterialOverrideRow extends StatelessWidget {
   final _MaterialEditControllers entry;
   final bool enabled;
 
+  static final TextInputFormatter _decimalFormatter =
+      FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}'));
+
+  double _parse(TextEditingController ctrl) {
+    final v = double.tryParse(ctrl.text.trim());
+    if (v == null || !v.isFinite || v < 0) return 0;
+    return v;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final lineTotal =
+        roundUsd(_parse(entry.qtyController) * _parse(entry.priceController));
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
@@ -841,11 +1011,26 @@ class _MaterialOverrideRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            '${entry.item.itemName} (${entry.item.unit})',
-            style: NexusTextStyles.bodyMedium(),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${entry.item.itemName} (${entry.item.unit})',
+                  style: NexusTextStyles.bodyMedium(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                formatUsd(lineTotal),
+                style: NexusTextStyles.monoCode(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: NexusColors.techLeadAccent,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
           Row(
@@ -859,8 +1044,10 @@ class _MaterialOverrideRow extends StatelessWidget {
                     TextField(
                       controller: entry.qtyController,
                       enabled: enabled,
+                      textInputAction: TextInputAction.next,
                       keyboardType:
                           const TextInputType.numberWithOptions(decimal: true),
+                      inputFormatters: [_decimalFormatter],
                       style: NexusTextStyles.monoCode(fontSize: 13.5),
                     ),
                   ],
@@ -876,8 +1063,10 @@ class _MaterialOverrideRow extends StatelessWidget {
                     TextField(
                       controller: entry.priceController,
                       enabled: enabled,
+                      textInputAction: TextInputAction.next,
                       keyboardType:
                           const TextInputType.numberWithOptions(decimal: true),
+                      inputFormatters: [_decimalFormatter],
                       style: NexusTextStyles.monoCode(fontSize: 13.5),
                       decoration: const InputDecoration(prefixText: '\$ '),
                     ),

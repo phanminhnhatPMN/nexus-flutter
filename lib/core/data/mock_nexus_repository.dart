@@ -1,5 +1,5 @@
-import 'dart:typed_data';
-
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/data/nexus_repository.dart';
 import 'package:app_nexus_service/core/network/nexus_api_client.dart';
@@ -39,6 +39,10 @@ class MockNexusRepository implements NexusRepository {
   final List<OrderWorkflowModel> _workflowOrders = [];
   final Map<int, Uint8List> _documents = {};
   final Map<String, List<OrderFeedbackItem>> _feedbackByOrder = {};
+  final List<RoleNotificationModel> _notifications = [];
+  final Map<String, int?> _notificationCustomerIds = {};
+  final Map<String, Set<String>> _readNotificationIdsByActor = {};
+  final Map<String, ({String actorKey, String platform})> _pushTokens = {};
   int _nextDocId = 103;
   int _nextId = 900;
 
@@ -801,6 +805,132 @@ class MockNexusRepository implements NexusRepository {
         installationReports: const [],
       ),
     ]);
+
+    _seedNotifications();
+  }
+
+  void _seedNotifications() {
+    final now = DateTime.now().toUtc();
+    String ago(Duration d) => now.subtract(d).toIso8601String();
+
+    void add(RoleNotificationModel item, {int? customerId}) {
+      _notifications.add(item);
+      _notificationCustomerIds[item.id] = customerId;
+    }
+
+    add(
+      RoleNotificationModel(
+        id: '101',
+        role: 'Customer',
+        title: 'New Invoice Issued',
+        body: 'Your latest monthly invoice is ready to review and pay.',
+        createdAt: ago(const Duration(minutes: 12)),
+        isRead: false,
+        route: '/customer/billing',
+        orderCode: 'B0000000001',
+      ),
+      customerId: 1,
+    );
+    add(
+      RoleNotificationModel(
+        id: '102',
+        role: 'Customer',
+        title: 'Service Order Confirmed',
+        body: 'Order B0000000001 has been confirmed by our store team.',
+        createdAt: ago(const Duration(hours: 6)),
+        isRead: true,
+        route: '/customer/orders',
+        orderCode: 'B0000000001',
+      ),
+      customerId: 1,
+    );
+    add(
+      RoleNotificationModel(
+        id: '201',
+        role: 'Retail',
+        title: 'Extra Charge Approved',
+        body: 'Post-survey charges for order B0000000004 are ready to collect.',
+        createdAt: ago(const Duration(minutes: 8)),
+        isRead: false,
+        route: '/retail/orders',
+        orderCode: 'B0000000004',
+      ),
+    );
+    add(
+      RoleNotificationModel(
+        id: '301',
+        role: 'Technical',
+        title: 'New Site Survey Ready',
+        body: 'Order B0000000002 deposit is confirmed and ready for survey.',
+        createdAt: ago(const Duration(minutes: 15)),
+        isRead: false,
+        route: '/technical/assessments/B0000000002',
+        orderCode: 'B0000000002',
+      ),
+    );
+    add(
+      RoleNotificationModel(
+        id: '401',
+        role: 'TechLead',
+        title: 'Survey Ready for Review',
+        body: 'Order B0000000003 site survey is awaiting pricing review.',
+        createdAt: ago(const Duration(minutes: 10)),
+        isRead: false,
+        route: '/tech-lead/surveys',
+        orderCode: 'B0000000003',
+      ),
+    );
+    add(
+      RoleNotificationModel(
+        id: '501',
+        role: 'Billing',
+        title: 'New Deposit to Confirm',
+        body: 'A security deposit receipt is waiting for verification.',
+        createdAt: ago(const Duration(minutes: 5)),
+        isRead: false,
+        route: '/billing/confirmations',
+        orderCode: 'B0000000001',
+      ),
+    );
+    add(
+      RoleNotificationModel(
+        id: '601',
+        role: 'Admin',
+        title: 'New Plan Change Request',
+        body: 'A customer plan upgrade request is queued for review.',
+        createdAt: ago(const Duration(minutes: 25)),
+        isRead: false,
+        route: '/admin/plan-changes',
+        orderCode: 'B0000000001',
+      ),
+    );
+  }
+
+  String _notificationActorKey() =>
+      '${_session.nexusRole.shortLabel}:${(_session.username ?? '').trim().toLowerCase()}';
+
+  List<RoleNotificationModel> _scopedMockNotifications() {
+    if (!_session.isAuthenticated || _session.nexusRole == NexusRole.public) {
+      return const [];
+    }
+    final role = _session.nexusRole;
+    final actorReads =
+        _readNotificationIdsByActor[_notificationActorKey()] ?? const <String>{};
+    return _notifications
+        .where((item) {
+          if (!item.matchesRole(role)) return false;
+          if (role == NexusRole.customer) {
+            final targetCustomerId = _notificationCustomerIds[item.id];
+            return targetCustomerId != null &&
+                targetCustomerId == _session.customerId;
+          }
+          return true;
+        })
+        .map(
+          (item) =>
+              actorReads.contains(item.id) ? item.copyWith(isRead: true) : item,
+        )
+        .toList();
   }
 
   // --- Auth & Session ---
@@ -2158,12 +2288,27 @@ class MockNexusRepository implements NexusRepository {
     String? cityCode,
     bool overdueOnly = false,
   }) async {
+    final rawQ = query?.trim().toLowerCase() ?? '';
+    final q = rawQ.length > 120 ? rawQ.substring(0, 120) : rawQ;
+    final numericId = int.tryParse(q);
     return _connections.where((c) {
-      final q = query?.trim().toLowerCase() ?? '';
+      final matchesOrderId = numericId != null &&
+          (_workflowOrders.any(
+                (w) => w.order.code == c.orderCode && w.order.requestId == numericId,
+              ) ||
+              _orders.any(
+                (o) => o.code == c.orderCode && o.requestId == numericId,
+              ));
       final matchesQ = q.isEmpty ||
           c.accountId.toLowerCase().contains(q) ||
           c.customerName.toLowerCase().contains(q) ||
-          c.customerPhone.toLowerCase().contains(q);
+          c.customerPhone.toLowerCase().contains(q) ||
+          c.orderCode.toLowerCase().contains(q) ||
+          c.cityCode.toLowerCase().contains(q) ||
+          c.planName.toLowerCase().contains(q) ||
+          (c.suspendReason?.toLowerCase().contains(q) ?? false) ||
+          (c.id != null && c.id.toString().contains(q)) ||
+          matchesOrderId;
       final matchesStatus = status == null ||
           status.isEmpty ||
           status.toUpperCase() == 'ALL' ||
@@ -3317,5 +3462,108 @@ class MockNexusRepository implements NexusRepository {
     );
     _billing[idx] = updated;
     return updated;
+  }
+
+  // --- Role Notifications & Live SSE ---
+
+  @override
+  Future<NotificationFeedModel> listNotifications({int limit = 50}) async {
+    if (!_session.isAuthenticated) {
+      throw const NexusApiException(401, 'Authenticated session required.');
+    }
+    final clamped = limit.clamp(1, 100);
+    final scoped = _scopedMockNotifications();
+    final unread = scoped.where((item) => !item.isRead).length;
+    return NotificationFeedModel(
+      items: scoped.take(clamped).toList(),
+      unreadCount: unread,
+    );
+  }
+
+  @override
+  Future<void> markNotificationRead(String id) async {
+    if (!_session.isAuthenticated) {
+      throw const NexusApiException(401, 'Authenticated session required.');
+    }
+    final exists = _scopedMockNotifications().any((item) => item.id == id);
+    if (!exists) {
+      throw const NexusApiException(404, 'Notification not found.');
+    }
+    _readNotificationIdsByActor
+        .putIfAbsent(_notificationActorKey(), () => <String>{})
+        .add(id);
+  }
+
+  @override
+  Future<int> markAllNotificationsRead() async {
+    if (!_session.isAuthenticated) {
+      throw const NexusApiException(401, 'Authenticated session required.');
+    }
+    final readSet = _readNotificationIdsByActor.putIfAbsent(
+      _notificationActorKey(),
+      () => <String>{},
+    );
+    var count = 0;
+    for (final item in _scopedMockNotifications()) {
+      if (!item.isRead && readSet.add(item.id)) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  @override
+  Stream<RoleNotificationModel>? openNotificationStream({
+    required CancelToken cancelToken,
+    void Function()? onOpen,
+  }) =>
+      null;
+
+  // --- Push Device Tokens ---
+
+  @visibleForTesting
+  String? pushTokenOwner(String token) => _pushTokens[token.trim()]?.actorKey;
+
+  @override
+  Future<void> registerPushToken(
+    String token, {
+    String platform = 'android',
+  }) async {
+    if (!_session.isAuthenticated) {
+      throw const NexusApiException(401, 'Authenticated session required.');
+    }
+    final trimmed = token.trim();
+    if (trimmed.length < 20 ||
+        trimmed.length > 512 ||
+        RegExp(r'\s').hasMatch(trimmed)) {
+      throw const NexusApiException(400, 'Invalid device push token.');
+    }
+    final normalizedPlatform = platform.trim().isEmpty
+        ? 'android'
+        : platform.trim().toLowerCase();
+    if (normalizedPlatform != 'android' &&
+        normalizedPlatform != 'ios' &&
+        normalizedPlatform != 'web') {
+      throw const NexusApiException(400, 'Unsupported push token platform.');
+    }
+    _pushTokens[trimmed] = (
+      actorKey: _notificationActorKey(),
+      platform: normalizedPlatform,
+    );
+  }
+
+  @override
+  Future<void> unregisterPushToken(String token) async {
+    if (!_session.isAuthenticated) {
+      throw const NexusApiException(401, 'Authenticated session required.');
+    }
+    final trimmed = token.trim();
+    if (trimmed.isEmpty) {
+      throw const NexusApiException(400, 'Device push token is required.');
+    }
+    final existing = _pushTokens[trimmed];
+    if (existing != null && existing.actorKey == _notificationActorKey()) {
+      _pushTokens.remove(trimmed);
+    }
   }
 }

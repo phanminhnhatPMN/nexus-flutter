@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/network/nexus_api_client.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
@@ -147,7 +148,7 @@ class _BillingAccountsScreenState extends State<BillingAccountsScreen> {
       child: NexusScrollBody(
         children: [
           const NexusPageHeader(
-            title: 'Billing',
+            title: 'Accounts',
             subtitle: 'Cycle Invoices & Payments',
             role: NexusRole.billing,
           ),
@@ -155,6 +156,7 @@ class _BillingAccountsScreenState extends State<BillingAccountsScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
             child: TextField(
               controller: _searchCtrl,
+              textInputAction: TextInputAction.search,
               onChanged: _onSearchChanged,
               onSubmitted: (_) {
                 _debounce?.cancel();
@@ -167,7 +169,7 @@ class _BillingAccountsScreenState extends State<BillingAccountsScreen> {
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,
                 contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                hintText: 'Search 16-char Account ID or customer...',
+                hintText: 'Search account ID or customer...',
                 prefixIcon: const Icon(CupertinoIcons.search, size: 18),
                 suffixIcon: _query.isNotEmpty
                     ? IconButton(
@@ -186,21 +188,43 @@ class _BillingAccountsScreenState extends State<BillingAccountsScreen> {
           ),
           const SizedBox(height: 10),
           NexusSegmentedPill<String>(
-            values: const ['ALL', 'Unpaid', 'PartiallyPaid', 'Paid'],
+            values: const [
+              'ALL',
+              'Unpaid',
+              'PartiallyPaid',
+              'Paid',
+              'NotBilled',
+            ],
             selected: _statusFilter,
             accentColor: NexusColors.billingAccent,
-            labelBuilder: (s) => s == 'PartiallyPaid'
-                ? 'Partial'
-                : s == 'ALL'
-                    ? 'All'
-                    : s,
+            labelBuilder: (s) => switch (s) {
+              'PartiallyPaid' => 'Partial',
+              'NotBilled' => 'Not Billed',
+              'ALL' => 'All',
+              _ => s,
+            },
             onChanged: (s) {
               if (s == _statusFilter) return;
-              setState(() => _statusFilter = s);
+              setState(() {
+                _statusFilter = s;
+                _loading = true;
+              });
               _load();
             },
           ),
-          const SizedBox(height: 14),
+          if (_loading && _hasLoaded) ...[
+            const SizedBox(height: 10),
+            const ClipRRect(
+              borderRadius: BorderRadius.all(Radius.circular(999)),
+              child: LinearProgressIndicator(
+                minHeight: 2,
+                color: NexusColors.billingAccent,
+                backgroundColor: NexusColors.surfaceMuted,
+              ),
+            ),
+            const SizedBox(height: 8),
+          ] else
+            const SizedBox(height: 14),
           if (_loading && !_hasLoaded)
             const BentoLoadingCard()
           else if (_error != null && !_hasLoaded)
@@ -210,12 +234,27 @@ class _BillingAccountsScreenState extends State<BillingAccountsScreen> {
               onRetry: _load,
             )
           else if (_accounts.isEmpty)
-            const BentoEmptyCard(
+            BentoEmptyCard(
               icon: CupertinoIcons.doc_text_search,
               iconColor: NexusColors.neutralPurpleText,
               iconBackground: NexusColors.neutralPurpleBg,
               title: 'No matching accounts',
               subtitle: 'No billing accounts match the current filter.',
+              action: (_query.trim().isNotEmpty || _statusFilter != 'ALL')
+                  ? NexusSecondaryButton(
+                      label: 'Clear Filters',
+                      compact: true,
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        _debounce?.cancel();
+                        setState(() {
+                          _query = '';
+                          _statusFilter = 'ALL';
+                        });
+                        _load();
+                      },
+                    )
+                  : null,
             )
           else
             for (final acc in _accounts) ...[
@@ -244,7 +283,7 @@ class _BillingAccountsScreenState extends State<BillingAccountsScreen> {
                         style: NexusTextStyles.sectionTitle()),
                     const SizedBox(height: 2),
                     Text(
-                      '${acc.planName} · ${acc.connectionCount}L',
+                      '${acc.planName} · ${formatLineCount(acc.connectionCount)}',
                       style: NexusTextStyles.caption(),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -289,6 +328,7 @@ class _BillingAccountsScreenState extends State<BillingAccountsScreen> {
                                     value: formatUsd(acc.currentTotal),
                                   ),
                                 ),
+                                const SizedBox(width: 6),
                                 Expanded(
                                   child: _MiniAmountCol(
                                     label: 'Paid',
@@ -296,6 +336,7 @@ class _BillingAccountsScreenState extends State<BillingAccountsScreen> {
                                     color: NexusColors.successText,
                                   ),
                                 ),
+                                const SizedBox(width: 6),
                                 Expanded(
                                   child: _MiniAmountCol(
                                     label: 'Due',
@@ -314,23 +355,38 @@ class _BillingAccountsScreenState extends State<BillingAccountsScreen> {
                     const SizedBox(height: 14),
                     Row(
                       children: [
-                        Expanded(
-                          child: NexusPrimaryButton(
-                            label: 'Record Payment',
-                            compact: true,
-                            color: NexusColors.billingAccent,
-                            onPressed: acc.isPayable
-                                ? () => showRecordPaymentSheet(
-                                      context,
-                                      account: acc,
-                                      channel: 'CityOffice',
-                                      accentColor: NexusColors.billingAccent,
-                                      onSuccess: _onMutated,
-                                    )
-                                : null,
+                        if (acc.isPayable) ...[
+                          Expanded(
+                            child: NexusPrimaryButton(
+                              label: 'Record Payment',
+                              compact: true,
+                              color: NexusColors.billingAccent,
+                              onPressed: () => showRecordPaymentSheet(
+                                context,
+                                account: acc,
+                                channel: 'CityOffice',
+                                accentColor: NexusColors.billingAccent,
+                                onSuccess: _onMutated,
+                              ),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 10),
+                          const SizedBox(width: 10),
+                        ] else if (acc.invoices.isNotEmpty) ...[
+                          Expanded(
+                            child: NexusSecondaryButton(
+                              label: 'View Invoice',
+                              compact: true,
+                              onPressed: () => showCurrentInvoiceSheet(
+                                context,
+                                acc,
+                                paymentChannel: 'CityOffice',
+                                accentColor: NexusColors.billingAccent,
+                                onPaymentSuccess: _onMutated,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                        ],
                         Expanded(
                           child: NexusSecondaryButton(
                             label: 'Generate Bill',
@@ -358,8 +414,7 @@ class _BillingAccountsScreenState extends State<BillingAccountsScreen> {
     showNexusBottomSheet<void>(
       context,
       title: 'Generate Cycle Invoice',
-      subtitle:
-          '${formatAccountId(acc.accountId)} · Deposits are tracked on separate ledger',
+      subtitle: '${formatAccountId(acc.accountId)} · ${acc.customerName}',
       child: _GenerateBillSheet(
         account: acc,
         onPublished: (updated) async {
@@ -452,8 +507,32 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
     super.dispose();
   }
 
+  static final DateTime _minDate = DateTime(2020, 1, 1);
+  static final DateTime _maxDate = DateTime(2035, 12, 31);
+
   bool _hasAtMostTwoDecimals(double value) =>
       value.isFinite && ((value * 100) - (value * 100).round()).abs() < 1e-6;
+
+  String? _validateMinutes(String? value) {
+    final parsed = double.tryParse((value ?? '').trim());
+    if (parsed == null || !parsed.isFinite || parsed < 0) {
+      return 'Non-negative';
+    }
+    if (parsed > 99999999.99) {
+      return 'Too large';
+    }
+    if (!_hasAtMostTwoDecimals(parsed)) {
+      return 'Max 2 dec';
+    }
+    return null;
+  }
+
+  DateTime _clampPickerInitial(DateTime d) {
+    final local = DateTime(d.year, d.month, d.day);
+    if (local.isBefore(_minDate)) return _minDate;
+    if (local.isAfter(_maxDate)) return _maxDate;
+    return local;
+  }
 
   String _formatDate(DateTime date) {
     final y = date.year.toString().padLeft(4, '0');
@@ -465,28 +544,33 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
   Future<void> _pickDate({required bool isStart}) async {
     if (_submitting) return;
     final now = DateTime.now();
-    final initial = isStart
+    final rawInitial = isStart
         ? (_periodStart ?? now)
         : (_periodEnd ??
             (_periodStart != null
-                ? DateTime(_periodStart!.year, _periodStart!.month + 1,
+                ? DateTime.utc(_periodStart!.year, _periodStart!.month + 1,
                     _periodStart!.day)
                 : DateTime(now.year, now.month + 1, now.day)));
     final picked = await showDatePicker(
       context: context,
-      initialDate: initial,
-      firstDate: DateTime(2020),
-      lastDate: DateTime(2035),
+      initialDate: _clampPickerInitial(rawInitial),
+      firstDate: _minDate,
+      lastDate: _maxDate,
     );
     if (picked == null || !mounted) return;
+    final normalized = DateTime.utc(picked.year, picked.month, picked.day);
     setState(() {
       if (isStart) {
-        _periodStart = picked;
-        if (_periodEnd != null && !_periodEnd!.isAfter(picked)) {
-          _periodEnd = DateTime(picked.year, picked.month + 1, picked.day);
+        _periodStart = normalized;
+        if (_periodEnd == null || !_periodEnd!.isAfter(normalized)) {
+          _periodEnd = DateTime.utc(
+            normalized.year,
+            normalized.month + 1,
+            normalized.day,
+          );
         }
       } else {
-        _periodEnd = picked;
+        _periodEnd = normalized;
       }
     });
   }
@@ -494,6 +578,7 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
   Future<void> _publish() async {
     if (_submitting) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     if ((_periodStart != null) != (_periodEnd != null)) {
       showNexusToast(
         context,
@@ -615,8 +700,8 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
                                   }),
                           style: TextButton.styleFrom(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 2),
-                            minimumSize: Size.zero,
+                                horizontal: 10, vertical: 6),
+                            minimumSize: const Size(44, 36),
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
                           child: const Text('Clear'),
@@ -717,6 +802,12 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
                               TextFormField(
                                 controller: _localMinsCtrl,
                                 enabled: !_submitting,
+                                textInputAction: TextInputAction.next,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.allow(
+                                    RegExp(r'^\d*\.?\d{0,2}'),
+                                  ),
+                                ],
                                 decoration: const InputDecoration(
                                   contentPadding: EdgeInsets.symmetric(
                                     horizontal: 10,
@@ -726,14 +817,7 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
                                 keyboardType:
                                     const TextInputType.numberWithOptions(
                                         decimal: true),
-                                validator: (v) {
-                                  final parsed =
-                                      double.tryParse((v ?? '').trim());
-                                  if (parsed == null || parsed < 0) {
-                                    return 'Non-negative';
-                                  }
-                                  return null;
-                                },
+                                validator: _validateMinutes,
                               ),
                             ],
                           ),
@@ -749,6 +833,12 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
                               TextFormField(
                                 controller: _stdMinsCtrl,
                                 enabled: !_submitting,
+                                textInputAction: TextInputAction.next,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.allow(
+                                    RegExp(r'^\d*\.?\d{0,2}'),
+                                  ),
+                                ],
                                 decoration: const InputDecoration(
                                   contentPadding: EdgeInsets.symmetric(
                                     horizontal: 10,
@@ -758,14 +848,7 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
                                 keyboardType:
                                     const TextInputType.numberWithOptions(
                                         decimal: true),
-                                validator: (v) {
-                                  final parsed =
-                                      double.tryParse((v ?? '').trim());
-                                  if (parsed == null || parsed < 0) {
-                                    return 'Non-negative';
-                                  }
-                                  return null;
-                                },
+                                validator: _validateMinutes,
                               ),
                             ],
                           ),
@@ -781,6 +864,12 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
                               TextFormField(
                                 controller: _mobileMinsCtrl,
                                 enabled: !_submitting,
+                                textInputAction: TextInputAction.next,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.allow(
+                                    RegExp(r'^\d*\.?\d{0,2}'),
+                                  ),
+                                ],
                                 decoration: const InputDecoration(
                                   contentPadding: EdgeInsets.symmetric(
                                     horizontal: 10,
@@ -790,14 +879,7 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
                                 keyboardType:
                                     const TextInputType.numberWithOptions(
                                         decimal: true),
-                                validator: (v) {
-                                  final parsed =
-                                      double.tryParse((v ?? '').trim());
-                                  if (parsed == null || parsed < 0) {
-                                    return 'Non-negative';
-                                  }
-                                  return null;
-                                },
+                                validator: _validateMinutes,
                               ),
                             ],
                           ),
@@ -811,12 +893,22 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
                   TextFormField(
                     controller: _equipFeeCtrl,
                     enabled: !_submitting,
+                    textInputAction: TextInputAction.done,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(
+                        RegExp(r'^\d*\.?\d{0,2}'),
+                      ),
+                    ],
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
+                    onFieldSubmitted: (_) => _publish(),
                     validator: (v) {
                       final parsed = double.tryParse((v ?? '').trim());
-                      if (parsed == null || parsed < 0) {
+                      if (parsed == null || !parsed.isFinite || parsed < 0) {
                         return 'Enter a non-negative amount';
+                      }
+                      if (parsed > 9999999999.99) {
+                        return 'Amount exceeds maximum allowed';
                       }
                       if (!_hasAtMostTwoDecimals(parsed)) {
                         return 'Use at most 2 decimal places';
@@ -826,13 +918,13 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
                   ),
                   const Divider(height: 22),
                   _CalcLine('Plan & Lines',
-                      '${acc.planName} · ${acc.connectionCount}L'),
+                      '${acc.planName} · ${formatLineCount(acc.connectionCount)}'),
                   _CalcLine('Previous Due Rolled Over', formatUsd(rolledDue)),
                   const SizedBox(height: 6),
                   Text(
                     isLandline
-                        ? 'Server calculates plan rental, snapshot call rates, equipment fee, 12.24% tax, and rolled-over balance.'
-                        : 'Server calculates plan rental, equipment fee, 12.24% tax, and rolled-over balance.',
+                        ? 'Plan rental, call usage, equipment fee, 12.24% tax, and unpaid balance are calculated automatically.'
+                        : 'Plan rental, equipment fee, 12.24% tax, and unpaid balance are calculated automatically.',
                     style: NexusTextStyles.caption(),
                   ),
                 ],
@@ -842,6 +934,7 @@ class _GenerateBillSheetState extends State<_GenerateBillSheet> {
             NexusPrimaryButton(
               label: _submitting ? 'Publishing...' : 'Publish Invoice',
               color: NexusColors.billingAccent,
+              isLoading: _submitting,
               onPressed: _submitting ? null : _publish,
             ),
           ],
@@ -869,14 +962,17 @@ class _MiniAmountCol extends StatelessWidget {
       children: [
         Text(label, style: NexusTextStyles.caption()),
         const SizedBox(height: 2),
-        Text(
-          value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: NexusTextStyles.monoCode(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w700,
-            color: color,
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            maxLines: 1,
+            style: NexusTextStyles.monoCode(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
           ),
         ),
       ],

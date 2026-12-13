@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import 'package:app_nexus_service/core/router/app_router.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
 import 'package:app_nexus_service/core/theme/nexus_theme.dart';
 import 'package:app_nexus_service/core/widgets/nexus_brand_mark.dart';
@@ -18,6 +20,9 @@ class _NexusSplashScreenState extends State<NexusSplashScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   Timer? _startTimer;
+  Timer? _restoreFallbackTimer;
+  NexusSessionController? _sessionController;
+  bool _waitingForRestore = false;
   bool _navigated = false;
 
   late final CurvedAnimation _badgeScale = CurvedAnimation(
@@ -91,6 +96,8 @@ class _NexusSplashScreenState extends State<NexusSplashScreen>
   @override
   void dispose() {
     _startTimer?.cancel();
+    _restoreFallbackTimer?.cancel();
+    _sessionController?.removeListener(_onSessionRestored);
     _badgeScale.dispose();
     _badgeOpacity.dispose();
     _linkProgress.dispose();
@@ -104,26 +111,68 @@ class _NexusSplashScreenState extends State<NexusSplashScreen>
     super.dispose();
   }
 
-  void _navigateHome() {
+  void _onSessionRestored() {
+    final controller = _sessionController;
+    if (!mounted || _navigated || controller == null) return;
+    if (!controller.isRestoringSession) {
+      _navigateHome(force: true);
+    }
+  }
+
+  void _navigateHome({bool force = false}) {
     if (_navigated || !mounted) return;
     _startTimer?.cancel();
+    final controller = NexusScope.read(context);
+    if (!force && controller.isRestoringSession) {
+      _waitingForRestore = true;
+      if (_sessionController != controller) {
+        _sessionController?.removeListener(_onSessionRestored);
+        _sessionController = controller;
+        controller.addListener(_onSessionRestored);
+      }
+      _restoreFallbackTimer ??= Timer(
+        const Duration(milliseconds: 1200),
+        () => _navigateHome(force: true),
+      );
+      return;
+    }
+
+    _restoreFallbackTimer?.cancel();
+    _sessionController?.removeListener(_onSessionRestored);
+    _waitingForRestore = false;
     _navigated = true;
-    final session = NexusScope.read(context).session;
-    context.go(
-      session.isAuthenticated
-          ? session.nexusRole.defaultRoute
-          : '/public/home',
-    );
+
+    final pending = controller.pendingDeepLink;
+    if (controller.isAuthenticated) {
+      if (pending != null) {
+        final pendingRole = requiredRoleForPath(pending);
+        controller.clearPendingDeepLink();
+        if (pendingRole == controller.role) {
+          context.go(pending);
+          return;
+        }
+      }
+      context.go(controller.role.defaultRoute);
+      return;
+    }
+
+    if (pending != null && requiredRoleForPath(pending) != null) {
+      context.go('/auth/login');
+      return;
+    }
+    context.go('/public/home');
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: NexusColors.canvas,
-      body: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _navigateHome,
-        child: SafeArea(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.dark,
+      child: Scaffold(
+        backgroundColor: NexusColors.canvas,
+        body: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _navigateHome(force: _waitingForRestore),
+          child: SafeArea(
           child: Center(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -166,7 +215,7 @@ class _NexusSplashScreenState extends State<NexusSplashScreen>
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                'BROADBAND · LANDLINE · DIAL-UP',
+                                'BROADBAND · DIAL-UP · LANDLINE',
                                 textAlign: TextAlign.center,
                                 style: NexusTextStyles.eyebrow(
                                   color: NexusColors.textSecondary,
@@ -183,6 +232,7 @@ class _NexusSplashScreenState extends State<NexusSplashScreen>
             ),
           ),
         ),
+      ),
       ),
     );
   }

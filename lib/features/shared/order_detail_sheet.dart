@@ -8,6 +8,7 @@ import 'package:app_nexus_service/core/theme/nexus_theme.dart';
 import 'package:app_nexus_service/core/widgets/bento_card.dart';
 import 'package:app_nexus_service/core/widgets/nexus_sheet_helpers.dart';
 import 'package:app_nexus_service/core/widgets/status_pill.dart';
+import 'package:app_nexus_service/features/shared/workflow_evidence_widgets.dart';
 
 /// Shows full order details, 8-step progress, deposit & extra charges,
 /// latest survey/installation reports, timeline, and optional rating CTA.
@@ -22,7 +23,7 @@ Future<void> showOrderDetailSheet(
   return showNexusBottomSheet<void>(
     context,
     title: 'Order ${order.code}',
-    subtitle: '${order.planName} · ${order.connectionCount} line(s)',
+    subtitle: '${order.planName} · ${formatLineCount(order.connectionCount)}',
     child: _OrderDetailSheetBody(
       initialOrder: detail?.order ?? order,
       initialDetail: detail,
@@ -182,18 +183,12 @@ class _OrderDetailSheetBodyState extends State<_OrderDetailSheetBody> {
     });
   }
 
-  int _resolveStepIndex(String status) {
-    final idx = orderWorkflowStepIndex(status);
-    if (idx >= 0) return idx;
-    if (status.trim() == 'Feasible') return 3;
-    return -1;
-  }
-
   Widget _buildProgressSegment({
     required int index,
     required int activeIndex,
     required bool isHalted,
     required bool isConnected,
+    Color? inactiveColor,
   }) {
     final isCompleted = !isHalted && (isConnected || index < activeIndex);
     final isCurrent =
@@ -201,6 +196,8 @@ class _OrderDetailSheetBodyState extends State<_OrderDetailSheetBody> {
     final Color segmentColor;
     if (isHalted && isCurrent) {
       segmentColor = NexusColors.dangerText;
+    } else if (inactiveColor != null && isCurrent) {
+      segmentColor = inactiveColor;
     } else if (isConnected) {
       segmentColor = NexusColors.successText;
     } else if (isCompleted || isCurrent) {
@@ -232,10 +229,16 @@ class _OrderDetailSheetBodyState extends State<_OrderDetailSheetBody> {
     final rating = activeFeedback?.rating ?? _order.feedbackRating;
     final comment = activeFeedback?.comment ?? _order.feedbackComment;
 
-    final stepIndex = _resolveStepIndex(_order.status);
+    final stepIndex = resolveOrderWorkflowStepIndex(_order.status);
     final isHalted =
         _order.status == 'NotFeasible' || _order.status == 'Cancelled';
-    final isConnected = stepIndex == 7;
+    final isTempSuspended = _order.status == 'TemporarilyInactive';
+    final isPermClosed = _order.status == 'PermanentlyInactive';
+    final isConnected =
+        stepIndex == 7 && !isTempSuspended && !isPermClosed && !isHalted;
+    final Color? closedHighlight = isTempSuspended
+        ? NexusColors.warningText
+        : (isPermClosed ? NexusColors.dangerText : null);
     final activeSegment =
         isHalted ? (_order.status == 'NotFeasible' ? 3 : 0) : (stepIndex >= 0 ? stepIndex : 0);
 
@@ -257,10 +260,6 @@ class _OrderDetailSheetBodyState extends State<_OrderDetailSheetBody> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_loading) ...[
-          const BentoLoadingCard(),
-          const SizedBox(height: 10),
-        ],
         if (_error != null) ...[
           BentoErrorCard(
             title: 'Order Refresh Issue',
@@ -281,11 +280,17 @@ class _OrderDetailSheetBodyState extends State<_OrderDetailSheetBody> {
                   Expanded(
                     child: Text(
                       isHalted
-                          ? 'Order Status'
-                          : 'Step ${stepIndex >= 0 ? stepIndex + 1 : 1} of 8',
+                          ? orderWorkflowStageLabel(_order.status)
+                          : 'Step ${activeSegment + 1} of 8 · ${orderWorkflowStageLabel(_order.status)}',
                       style: NexusTextStyles.cardTitle(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
+                  if (_loading) ...[
+                    const SizedBox(width: 8),
+                    const CupertinoActivityIndicator(radius: 7.5),
+                  ],
                   const SizedBox(width: 8),
                   Flexible(child: StatusPill.forOrderStatus(_order.status)),
                 ],
@@ -300,21 +305,39 @@ class _OrderDetailSheetBodyState extends State<_OrderDetailSheetBody> {
                         activeIndex: activeSegment,
                         isHalted: isHalted,
                         isConnected: isConnected,
+                        inactiveColor: closedHighlight,
                       ),
                     ),
                     if (i != 7) const SizedBox(width: 4),
                   ],
                 ],
               ),
+              const SizedBox(height: 8),
+              Text(
+                orderWorkflowNextCue(_order.status),
+                style: NexusTextStyles.caption(
+                  color: isHalted
+                      ? NexusColors.dangerText
+                      : NexusColors.textSecondary,
+                ),
+              ),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   ServiceTypeBadge(type: _order.type),
+                  CopyableCodeBadge(rawCode: _order.code, label: 'Order'),
+                  if (_order.accountId != null)
+                    CopyableCodeBadge(
+                      rawCode: _order.accountId!,
+                      displayCode: formatAccountId(_order.accountId!),
+                      label: 'Account',
+                    ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               _DetailLine(
                 label: 'Customer',
                 value: '${_order.customerName} (${_order.customerCode})',
@@ -330,18 +353,11 @@ class _OrderDetailSheetBodyState extends State<_OrderDetailSheetBody> {
               ],
               const SizedBox(height: 6),
               _DetailLine(
-                label: 'Snapshot Tariff',
+                label: 'Plan Rate',
                 value:
-                    '${formatUsd(_order.snapshotPrice)} × ${_order.connectionCount} lines',
+                    '${formatUsd(_order.snapshotPrice)} · ${formatLineCount(_order.connectionCount)}',
+                mono: true,
               ),
-              if (_order.accountId != null) ...[
-                const SizedBox(height: 10),
-                CopyableCodeBadge(
-                  rawCode: _order.accountId!,
-                  displayCode: formatAccountId(_order.accountId!),
-                  label: 'Account',
-                ),
-              ],
             ],
           ),
         ),
@@ -368,7 +384,8 @@ class _OrderDetailSheetBodyState extends State<_OrderDetailSheetBody> {
               _DetailLine(
                 label: 'Security Deposit',
                 value:
-                    '${formatUsd(depositCollected)} / ${formatUsd(depositRequired)} (${_order.bulkDiscountPercent}% waiver)',
+                    '${formatUsd(depositCollected)} / ${formatUsd(depositRequired)}${_order.bulkDiscountPercent > 0 ? ' (${_order.bulkDiscountPercent}% waiver)' : ''}',
+                mono: true,
               ),
               if (extraTotal > 0) ...[
                 const SizedBox(height: 6),
@@ -376,12 +393,13 @@ class _OrderDetailSheetBodyState extends State<_OrderDetailSheetBody> {
                   label: 'Extra Charges',
                   value:
                       '${formatUsd(extraPaid)} / ${formatUsd(extraTotal)} paid (incl. 12.24% tax)',
+                  mono: true,
                 ),
               ],
               if (requestedEquipment != null) ...[
                 const SizedBox(height: 6),
                 _DetailLine(
-                  label: 'Requested Gear',
+                  label: 'Requested Equipment',
                   value: requestedEquipment,
                 ),
               ],
@@ -436,6 +454,7 @@ class _OrderDetailSheetBodyState extends State<_OrderDetailSheetBody> {
                   _DetailLine(
                     label: 'Approved Extra',
                     value: formatUsd(survey.approvedAdditionalTotal),
+                    mono: true,
                   ),
                 ],
                 if (survey.siteNotes.isNotEmpty) ...[
@@ -446,6 +465,15 @@ class _OrderDetailSheetBodyState extends State<_OrderDetailSheetBody> {
                     survey.reviewNote!.isNotEmpty) ...[
                   const SizedBox(height: 6),
                   _DetailLine(label: 'Review Note', value: survey.reviewNote!),
+                ],
+                if (survey.attachmentDocumentId != null) ...[
+                  const SizedBox(height: 10),
+                  AuthenticatedEvidenceImage(
+                    documentId: survey.attachmentDocumentId!,
+                    fileName: survey.attachmentFileName,
+                    height: 140,
+                    label: 'Site Survey Attachment',
+                  ),
                 ],
               ],
             ),
@@ -503,6 +531,15 @@ class _OrderDetailSheetBodyState extends State<_OrderDetailSheetBody> {
                   _DetailLine(
                     label: 'Handover Note',
                     value: installation.handoverNote,
+                  ),
+                ],
+                if (installation.attachmentDocumentId != null) ...[
+                  const SizedBox(height: 10),
+                  AuthenticatedEvidenceImage(
+                    documentId: installation.attachmentDocumentId!,
+                    fileName: installation.attachmentFileName,
+                    height: 140,
+                    label: 'Installation Handover Attachment',
                   ),
                 ],
               ],
@@ -747,10 +784,15 @@ class _FeedbackRatingFormState extends State<_FeedbackRatingForm> {
 }
 
 class _DetailLine extends StatelessWidget {
-  const _DetailLine({required this.label, required this.value});
+  const _DetailLine({
+    required this.label,
+    required this.value,
+    this.mono = false,
+  });
 
   final String label;
   final String value;
+  final bool mono;
 
   @override
   Widget build(BuildContext context) {
@@ -762,7 +804,15 @@ class _DetailLine extends StatelessWidget {
           child: Text(label, style: NexusTextStyles.caption()),
         ),
         Expanded(
-          child: Text(value, style: NexusTextStyles.bodyMedium()),
+          child: Text(
+            value,
+            style: mono
+                ? NexusTextStyles.monoCode(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  )
+                : NexusTextStyles.bodyMedium(),
+          ),
         ),
       ],
     );
@@ -775,8 +825,35 @@ class _TimelineItem extends StatelessWidget {
   final OrderTimelineEntry entry;
   final bool isLast;
 
+  Color _dotColorForStatus(String status) {
+    final s = status.trim();
+    if (s == 'Cancelled' ||
+        s == 'NotFeasible' ||
+        s == 'PermanentlyInactive' ||
+        s.startsWith('Rejected')) {
+      return NexusColors.dangerText;
+    }
+    if (s == 'Pending' ||
+        s == 'PendingInitialBilling' ||
+        s == 'PendingFinalBilling' ||
+        s == 'TemporarilyInactive' ||
+        s == 'SurveyPending' ||
+        s == 'ReadyForInstallation') {
+      return NexusColors.warningText;
+    }
+    if (s == 'Connected' ||
+        s == 'Active' ||
+        s == 'Approved' ||
+        s == 'Confirmed' ||
+        s == 'Paid') {
+      return NexusColors.successText;
+    }
+    return NexusColors.publicAccent;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final activeDotColor = _dotColorForStatus(entry.status);
     return IntrinsicHeight(
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -791,15 +868,15 @@ class _TimelineItem extends StatelessWidget {
                     height: 16,
                     margin: const EdgeInsets.only(top: 3),
                     decoration: BoxDecoration(
-                      color: NexusColors.successText.withValues(alpha: 0.18),
+                      color: activeDotColor.withValues(alpha: 0.18),
                       shape: BoxShape.circle,
                     ),
                     child: Center(
                       child: Container(
                         width: 8,
                         height: 8,
-                        decoration: const BoxDecoration(
-                          color: NexusColors.successText,
+                        decoration: BoxDecoration(
+                          color: activeDotColor,
                           shape: BoxShape.circle,
                         ),
                       ),
@@ -810,8 +887,8 @@ class _TimelineItem extends StatelessWidget {
                     width: 10,
                     height: 10,
                     margin: const EdgeInsets.only(top: 5),
-                    decoration: const BoxDecoration(
-                      color: NexusColors.publicAccent,
+                    decoration: BoxDecoration(
+                      color: activeDotColor,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -853,7 +930,7 @@ class _TimelineItem extends StatelessWidget {
                   Text(entry.note, style: NexusTextStyles.body()),
                   const SizedBox(height: 3),
                   Text(
-                    entry.at,
+                    formatLocalTimestamp(entry.at),
                     style: NexusTextStyles.monoCode(
                       fontSize: 11,
                       fontWeight: FontWeight.w500,

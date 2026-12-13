@@ -18,6 +18,7 @@ class RegisterScreen extends StatefulWidget {
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
+  final _formKey = GlobalKey<FormState>();
   final _nameCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
   final _addressCtrl = TextEditingController();
@@ -74,62 +75,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   Future<void> _register() async {
     if (_submitting) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (!(_formKey.currentState?.validate() ?? false)) {
+      return;
+    }
     final name = _nameCtrl.text.trim();
     final phone = _phoneCtrl.text.trim();
     final address = _addressCtrl.text.trim();
     final email = _emailCtrl.text.trim();
     final username = _usernameCtrl.text.trim();
     final password = _passwordCtrl.text;
-
-    if (name.isEmpty || phone.isEmpty || address.isEmpty || username.isEmpty) {
-      showNexusToast(
-        context,
-        'Fill in name, phone, address, and username.',
-        isError: true,
-      );
-      return;
-    }
-    if (!RegExp(r'^\+?[0-9]{7,15}$').hasMatch(phone)) {
-      showNexusToast(
-        context,
-        'Phone must be 7–15 digits (optional leading +).',
-        isError: true,
-      );
-      return;
-    }
-    if (email.isNotEmpty &&
-        !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
-      showNexusToast(
-        context,
-        'Enter a valid email address.',
-        isError: true,
-      );
-      return;
-    }
-    if (!RegExp(r'^[a-zA-Z0-9._-]{3,40}$').hasMatch(username)) {
-      showNexusToast(
-        context,
-        'Username must be 3–40 characters (letters, digits, ., _, -).',
-        isError: true,
-      );
-      return;
-    }
-    if (RegExp(r'^cus-\d+$', caseSensitive: false).hasMatch(username)) {
-      showNexusToast(
-        context,
-        'Username cannot match customer code format (cus-000000).',
-        isError: true,
-      );
-      return;
-    }
-    if (password.trim().isEmpty || password.length < 12 || password.length > 128) {
-      showNexusToast(
-        context,
-        'Password must be 12–128 non-whitespace characters.',
-        isError: true,
-      );
-      return;
-    }
 
     setState(() => _submitting = true);
     try {
@@ -166,198 +121,294 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: NexusColors.canvas,
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(CupertinoIcons.back),
-          onPressed: () =>
-              context.canPop() ? context.pop() : context.go('/public/home'),
+    return PopScope(
+      canPop: !_submitting,
+      child: Scaffold(
+        backgroundColor: NexusColors.canvas,
+        appBar: AppBar(
+          leading: IconButton(
+            icon: const Icon(CupertinoIcons.back),
+            onPressed: _submitting
+                ? null
+                : () => context.canPop()
+                    ? context.pop()
+                    : context.go('/public/home'),
+          ),
+          title: const NexusBrandLockup(markSize: 28),
+          centerTitle: true,
         ),
-        title: const NexusBrandLockup(markSize: 28),
-        centerTitle: true,
-      ),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Text('Create Account', style: NexusTextStyles.largeTitle()),
-            const SizedBox(height: 4),
-            Text(
-              'Activates immediately with a CUS-xxxxxx profile and Customer Portal access.',
-              style: NexusTextStyles.caption(),
-            ),
-            const SizedBox(height: 16),
-            Padding(
-              padding: const EdgeInsets.only(left: 4, bottom: 8),
-              child: Text('SUBSCRIBER DETAILS', style: NexusTextStyles.eyebrow()),
-            ),
-            BentoCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Customer Type', style: NexusTextStyles.caption()),
-                  const SizedBox(height: 6),
-                  NexusSegmentedPill<String>(
-                    values: const ['Individual', 'Corporate'],
-                    selected: _customerType,
-                    accentColor: NexusColors.publicAccent,
-                    labelBuilder: (v) => v,
-                    onChanged: (v) {
-                      if (!_submitting) setState(() => _customerType = v);
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  Text('Full Name', style: NexusTextStyles.caption()),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _nameCtrl,
-                    enabled: !_submitting,
-                    textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(hintText: 'Tran Minh B'),
-                  ),
-                  const SizedBox(height: 12),
-                  Text('Phone Number', style: NexusTextStyles.caption()),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _phoneCtrl,
-                    enabled: !_submitting,
-                    keyboardType: TextInputType.phone,
-                    textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(hintText: '+84912345678'),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Territory City (3-Digit Code)',
-                          style: NexusTextStyles.caption(),
-                        ),
-                      ),
-                      if (_loadingCities)
-                        const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  DropdownButtonFormField<String>(
-                    initialValue: _selectedCity,
-                    isExpanded: true,
-                    icon: const Icon(
-                      CupertinoIcons.chevron_up_chevron_down,
-                      size: 15,
-                      color: NexusColors.textSecondary,
+        child: Form(
+          key: _formKey,
+          child: ListView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.all(16),
+            children: [
+              Text('Create Account', style: NexusTextStyles.largeTitle()),
+              const SizedBox(height: 4),
+              Text(
+                'Create your Nexus customer account',
+                style: NexusTextStyles.caption(),
+              ),
+              const SizedBox(height: 16),
+              Padding(
+                padding: const EdgeInsets.only(left: 4, bottom: 8),
+                child: Text('SUBSCRIBER DETAILS', style: NexusTextStyles.eyebrow()),
+              ),
+              BentoCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Customer Type', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    NexusSegmentedPill<String>(
+                      values: const ['Individual', 'Corporate'],
+                      selected: _customerType,
+                      accentColor: NexusColors.publicAccent,
+                      labelBuilder: (v) => v,
+                      onChanged: (v) {
+                        if (!_submitting) setState(() => _customerType = v);
+                      },
                     ),
-                    dropdownColor: NexusColors.surface,
-                    borderRadius: BorderRadius.circular(14),
-                    items: [
-                      for (final city in _cities)
-                        DropdownMenuItem(
-                          value: city.code,
+                    const SizedBox(height: 12),
+                    Text('Full Name', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _nameCtrl,
+                      enabled: !_submitting,
+                      textCapitalization: TextCapitalization.words,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(hintText: 'Tran Minh B'),
+                      validator: (v) => (v == null || v.trim().isEmpty)
+                          ? 'Enter your full name'
+                          : null,
+                    ),
+                    const SizedBox(height: 12),
+                    Text('Phone Number', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _phoneCtrl,
+                      enabled: !_submitting,
+                      keyboardType: TextInputType.phone,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(hintText: '+84912345678'),
+                      validator: (v) {
+                        final trimmed = (v ?? '').trim();
+                        if (trimmed.isEmpty) return 'Enter your phone number';
+                        if (!RegExp(r'^\+?[0-9]{7,15}$').hasMatch(trimmed)) {
+                          return 'Enter 7–15 digits (optional leading +)';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
                           child: Text(
-                            '${city.code} · ${city.name}',
-                            overflow: TextOverflow.ellipsis,
+                            'Service City',
+                            style: NexusTextStyles.caption(),
                           ),
                         ),
-                    ],
-                    onChanged: _submitting
-                        ? null
-                        : (val) {
-                            if (val != null) setState(() => _selectedCity = val);
-                          },
-                  ),
-                  const SizedBox(height: 12),
-                  Text('Installation Address', style: NexusTextStyles.caption()),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _addressCtrl,
-                    enabled: !_submitting,
-                    textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(
-                      hintText: '28 Nguyen Chi Thanh, Ba Dinh',
+                        if (_loadingCities)
+                          const CupertinoActivityIndicator(radius: 7.5),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text('Email (Optional)', style: NexusTextStyles.caption()),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _emailCtrl,
-                    enabled: !_submitting,
-                    keyboardType: TextInputType.emailAddress,
-                    textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(
-                      hintText: 'name@example.com',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            Padding(
-              padding: const EdgeInsets.only(left: 4, bottom: 8),
-              child: Text('PORTAL CREDENTIALS', style: NexusTextStyles.eyebrow()),
-            ),
-            BentoCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Username (cannot match cus-000000)',
-                    style: NexusTextStyles.caption(),
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _usernameCtrl,
-                    enabled: !_submitting,
-                    style: NexusTextStyles.monoCode(fontSize: 14),
-                    textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(
-                      hintText: 'minhb.nexus',
-                      prefixIcon: Icon(CupertinoIcons.person, size: 17),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    'Password (12–128 characters)',
-                    style: NexusTextStyles.caption(),
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _passwordCtrl,
-                    enabled: !_submitting,
-                    obscureText: _obscure,
-                    onSubmitted: (_) => _register(),
-                    decoration: InputDecoration(
-                      hintText: 'Min 12 characters',
-                      prefixIcon: const Icon(CupertinoIcons.lock, size: 17),
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          _obscure
-                              ? CupertinoIcons.eye
-                              : CupertinoIcons.eye_slash,
-                          size: 18,
-                        ),
-                        onPressed: () => setState(() => _obscure = !_obscure),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String>(
+                      initialValue: _selectedCity,
+                      isExpanded: true,
+                      icon: const Icon(
+                        CupertinoIcons.chevron_up_chevron_down,
+                        size: 15,
+                        color: NexusColors.textSecondary,
                       ),
+                      dropdownColor: NexusColors.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      items: [
+                        for (final city in _cities)
+                          DropdownMenuItem(
+                            value: city.code,
+                            child: Text(
+                              '${city.code} · ${city.name}',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: _submitting
+                          ? null
+                          : (val) {
+                              if (val != null) setState(() => _selectedCity = val);
+                            },
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 12),
+                    Text('Installation Address', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _addressCtrl,
+                      enabled: !_submitting,
+                      textCapitalization: TextCapitalization.sentences,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        hintText: '28 Nguyen Chi Thanh, Ba Dinh',
+                      ),
+                      validator: (v) => (v == null || v.trim().isEmpty)
+                          ? 'Enter installation address'
+                          : null,
+                    ),
+                    const SizedBox(height: 12),
+                    Text('Email (Optional)', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _emailCtrl,
+                      enabled: !_submitting,
+                      keyboardType: TextInputType.emailAddress,
+                      autocorrect: false,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        hintText: 'name@example.com',
+                      ),
+                      validator: (v) {
+                        final trimmed = (v ?? '').trim();
+                        if (trimmed.isEmpty) return null;
+                        if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                            .hasMatch(trimmed)) {
+                          return 'Enter a valid email address';
+                        }
+                        return null;
+                      },
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(height: 16),
-            NexusPrimaryButton(
-              label: _submitting
-                  ? 'Creating Account...'
-                  : 'Register & Enter Customer Portal',
-              color: NexusColors.customerAccent,
-              onPressed: _submitting ? null : _register,
-            ),
-          ],
+              const SizedBox(height: 16),
+              Padding(
+                padding: const EdgeInsets.only(left: 4, bottom: 8),
+                child: Text('PORTAL CREDENTIALS', style: NexusTextStyles.eyebrow()),
+              ),
+              BentoCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Username', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _usernameCtrl,
+                      enabled: !_submitting,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      style: NexusTextStyles.monoCode(fontSize: 14),
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        hintText: 'minhb.nexus',
+                        prefixIcon: Icon(CupertinoIcons.person, size: 17),
+                      ),
+                      validator: (v) {
+                        final trimmed = (v ?? '').trim();
+                        if (!RegExp(r'^[a-zA-Z0-9._-]{3,40}$')
+                            .hasMatch(trimmed)) {
+                          return 'Use 3–40 letters, digits, ., _, or -';
+                        }
+                        if (RegExp(r'^cus-\d+$', caseSensitive: false)
+                            .hasMatch(trimmed)) {
+                          return 'Username cannot use cus-000000 format';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Text('Password', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _passwordCtrl,
+                      enabled: !_submitting,
+                      obscureText: _obscure,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      textInputAction: TextInputAction.done,
+                      onFieldSubmitted: (_) => _register(),
+                      decoration: InputDecoration(
+                        hintText: 'At least 12 characters',
+                        prefixIcon: const Icon(CupertinoIcons.lock, size: 17),
+                        suffixIcon: IconButton(
+                          tooltip: _obscure ? 'Show password' : 'Hide password',
+                          icon: Icon(
+                            _obscure
+                                ? CupertinoIcons.eye
+                                : CupertinoIcons.eye_slash,
+                            size: 18,
+                          ),
+                          onPressed: () => setState(() => _obscure = !_obscure),
+                        ),
+                      ),
+                      validator: (v) {
+                        final raw = v ?? '';
+                        if (raw.trim().isEmpty ||
+                            raw.length < 12 ||
+                            raw.length > 128) {
+                          return 'Password must be 12–128 characters';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _passwordCtrl,
+                      builder: (context, value, _) {
+                        final ok = value.text.trim().isNotEmpty &&
+                            value.text.length >= 12 &&
+                            value.text.length <= 128;
+                        return Row(
+                          children: [
+                            Icon(
+                              ok
+                                  ? CupertinoIcons.checkmark_circle_fill
+                                  : CupertinoIcons.info_circle,
+                              size: 14,
+                              color: ok
+                                  ? NexusColors.successText
+                                  : NexusColors.textTertiary,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'At least 12 characters',
+                                style: NexusTextStyles.caption(
+                                  color: ok
+                                      ? NexusColors.successText
+                                      : NexusColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              NexusPrimaryButton(
+                label: _submitting ? 'Creating Account...' : 'Create Account',
+                isLoading: _submitting,
+                color: NexusColors.customerAccent,
+                onPressed: _submitting ? null : _register,
+              ),
+              const SizedBox(height: 12),
+              Center(
+                child: TextButton(
+                  onPressed: _submitting
+                      ? null
+                      : () => context.canPop()
+                          ? context.pop()
+                          : context.go('/auth/login'),
+                  child: const Text('Already have an account? Sign In'),
+                ),
+              ),
+            ],
+          ),
         ),
+      ),
       ),
     );
   }

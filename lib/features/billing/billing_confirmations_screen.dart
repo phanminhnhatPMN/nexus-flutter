@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/network/nexus_api_client.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
@@ -9,6 +10,7 @@ import 'package:app_nexus_service/core/widgets/liquid_glass_nav_bar.dart';
 import 'package:app_nexus_service/core/widgets/nexus_sheet_helpers.dart';
 import 'package:app_nexus_service/core/widgets/page_header.dart';
 import 'package:app_nexus_service/core/widgets/status_pill.dart';
+import 'package:app_nexus_service/features/shared/order_detail_sheet.dart';
 
 /// Billing Confirmations screen for Stage 1 Deposits and Stage 2 Extra Fees.
 class BillingConfirmationsScreen extends StatefulWidget {
@@ -119,7 +121,6 @@ class _BillingConfirmationsScreenState
   }
 
   Future<void> _confirmInitial(OrderWorkflowModel wf) async {
-    if (_busyOrderCode != null) return;
     final repo = NexusScope.read(context).repository;
     setState(() => _busyOrderCode = wf.code);
     try {
@@ -127,7 +128,7 @@ class _BillingConfirmationsScreenState
       if (!mounted) return;
       showNexusToast(
         context,
-        'Confirmed deposit for ${wf.code} · Moved to Site Survey',
+        'Confirmed deposit for ${wf.code} · Moved to Ready for Survey',
       );
       await _onMutated();
     } catch (e) {
@@ -146,7 +147,6 @@ class _BillingConfirmationsScreenState
   }
 
   Future<void> _confirmFinal(OrderWorkflowModel wf) async {
-    if (_busyOrderCode != null) return;
     final repo = NexusScope.read(context).repository;
     setState(() => _busyOrderCode = wf.code);
     try {
@@ -154,7 +154,7 @@ class _BillingConfirmationsScreenState
       if (!mounted) return;
       showNexusToast(
         context,
-        'Confirmed ${wf.code} · Dispatched for Installation',
+        'Confirmed ${wf.code} · Moved to Ready to Install',
       );
       await _onMutated();
     } catch (e) {
@@ -172,6 +172,29 @@ class _BillingConfirmationsScreenState
     }
   }
 
+  void _showConfirmActionSheet(
+    OrderWorkflowModel wf, {
+    required bool isFinal,
+    bool isZeroCase = false,
+  }) {
+    if (_busyOrderCode != null) return;
+    showNexusBottomSheet<void>(
+      context,
+      title: isZeroCase
+          ? 'Confirm \$0 & Dispatch'
+          : isFinal
+              ? 'Confirm Extra Fee'
+              : 'Confirm Security Deposit',
+      subtitle: 'Order ${wf.code} · ${wf.customerName}',
+      child: _ConfirmWorkflowActionSheet(
+        wf: wf,
+        isFinal: isFinal,
+        isZeroCase: isZeroCase,
+        onConfirm: () => isFinal ? _confirmFinal(wf) : _confirmInitial(wf),
+      ),
+    );
+  }
+
   void _showRejectSheet(OrderWorkflowModel wf, {required bool isFinal}) {
     final controller = NexusScope.read(context);
     showNexusBottomSheet<void>(
@@ -179,7 +202,7 @@ class _BillingConfirmationsScreenState
       title: isFinal ? 'Reject Extra Fee' : 'Reject Deposit Receipt',
       subtitle: 'Order ${wf.code} · ${wf.customerName}',
       child: _RejectPaymentSheet(
-        orderCode: wf.code,
+        wf: wf,
         isFinal: isFinal,
         onRejected: () async {
           if (!mounted) {
@@ -249,12 +272,24 @@ class _BillingConfirmationsScreenState
               if (s == _stage) return;
               setState(() {
                 _stage = s;
-                _hasLoaded = false;
+                _loading = true;
               });
               _load();
             },
           ),
-          const SizedBox(height: 14),
+          if (_loading && _hasLoaded) ...[
+            const SizedBox(height: 10),
+            const ClipRRect(
+              borderRadius: BorderRadius.all(Radius.circular(999)),
+              child: LinearProgressIndicator(
+                minHeight: 2,
+                color: NexusColors.billingAccent,
+                backgroundColor: NexusColors.surfaceMuted,
+              ),
+            ),
+            const SizedBox(height: 8),
+          ] else
+            const SizedBox(height: 14),
           if (_loading && !_hasLoaded)
             const BentoLoadingCard()
           else if (_error != null && !_hasLoaded)
@@ -278,14 +313,34 @@ class _BillingConfirmationsScreenState
                 _InitialDepositCard(
                   wf: wf,
                   busy: _busyOrderCode == wf.code,
-                  onConfirm: () => _confirmInitial(wf),
+                  onTap: () => showOrderDetailSheet(
+                    context,
+                    wf.order,
+                    detail: null,
+                    fetchLiveDetail: false,
+                    onUpdated: _onMutated,
+                  ),
+                  onConfirm: () =>
+                      _showConfirmActionSheet(wf, isFinal: false),
                   onReject: () => _showRejectSheet(wf, isFinal: false),
                 )
               else if (wf.status == 'PendingFinalBilling')
                 _FinalChargeCard(
                   wf: wf,
                   busy: _busyOrderCode == wf.code,
-                  onConfirmZeroOrSubmitted: () => _confirmFinal(wf),
+                  onTap: () => showOrderDetailSheet(
+                    context,
+                    wf.order,
+                    detail: null,
+                    fetchLiveDetail: false,
+                    onUpdated: _onMutated,
+                  ),
+                  onConfirmZeroOrSubmitted: () => _showConfirmActionSheet(
+                    wf,
+                    isFinal: true,
+                    isZeroCase: wf.additionalChargeRemaining <= 0 &&
+                        wf.pendingStage2Payment == null,
+                  ),
                   onReject: () => _showRejectSheet(wf, isFinal: true),
                   onCollectAndConfirm: () => _showCollectAndConfirmSheet(wf),
                 ),
@@ -297,14 +352,167 @@ class _BillingConfirmationsScreenState
   }
 }
 
+class _ConfirmWorkflowActionSheet extends StatefulWidget {
+  const _ConfirmWorkflowActionSheet({
+    required this.wf,
+    required this.isFinal,
+    required this.isZeroCase,
+    required this.onConfirm,
+  });
+
+  final OrderWorkflowModel wf;
+  final bool isFinal;
+  final bool isZeroCase;
+  final Future<void> Function() onConfirm;
+
+  @override
+  State<_ConfirmWorkflowActionSheet> createState() =>
+      _ConfirmWorkflowActionSheetState();
+}
+
+class _ConfirmWorkflowActionSheetState
+    extends State<_ConfirmWorkflowActionSheet> {
+  bool _submitting = false;
+
+  Future<void> _handleConfirm() async {
+    if (_submitting) return;
+    setState(() => _submitting = true);
+    try {
+      await widget.onConfirm();
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _submitting = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wf = widget.wf;
+    final pending = widget.isFinal
+        ? wf.pendingStage2Payment
+        : wf.pendingStage1Payment;
+    final amount = widget.isZeroCase
+        ? 0.0
+        : pending?.amount ??
+            (widget.isFinal
+                ? wf.additionalChargeRemaining
+                : wf.depositRequired);
+    final transitionText = widget.isFinal
+        ? 'Order will move to Ready to Install'
+        : 'Order will move to Ready for Survey';
+
+    return PopScope(
+      canPop: !_submitting,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          BentoCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.isFinal
+                      ? 'EXTRA FEE CONFIRMATION'
+                      : 'DEPOSIT CONFIRMATION',
+                  style: NexusTextStyles.eyebrow(),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  formatUsd(amount),
+                  style: NexusTextStyles.metricHero(
+                    fontSize: 22,
+                    color: widget.isZeroCase
+                        ? NexusColors.successText
+                        : NexusColors.billingAccent,
+                  ),
+                ),
+                const Divider(height: 18),
+                _BreakdownLine('Order Code', wf.code),
+                _BreakdownLine('Customer', wf.customerName),
+                if (pending != null) ...[
+                  _BreakdownLine('Method', friendlyMethodLabel(pending.method)),
+                  _BreakdownLine('Reference', pending.reference),
+                ],
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: NexusColors.infoBg,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        CupertinoIcons.arrow_right_circle_fill,
+                        size: 14,
+                        color: NexusColors.infoText,
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          transitionText,
+                          style: NexusTextStyles.caption(
+                            color: NexusColors.infoText,
+                          ).copyWith(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                flex: 2,
+                child: NexusSecondaryButton(
+                  label: 'Cancel',
+                  compact: true,
+                  onPressed:
+                      _submitting ? null : () => Navigator.of(context).pop(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 3,
+                child: NexusPrimaryButton(
+                  label: _submitting ? 'Confirming...' : 'Confirm & Post',
+                  compact: true,
+                  color: widget.isZeroCase
+                      ? NexusColors.successText
+                      : NexusColors.billingAccent,
+                  icon: CupertinoIcons.checkmark_alt,
+                  isLoading: _submitting,
+                  onPressed: _submitting ? null : _handleConfirm,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _RejectPaymentSheet extends StatefulWidget {
   const _RejectPaymentSheet({
-    required this.orderCode,
+    required this.wf,
     required this.isFinal,
     required this.onRejected,
   });
 
-  final String orderCode;
+  final OrderWorkflowModel wf;
   final bool isFinal;
   final Future<void> Function() onRejected;
 
@@ -313,6 +521,12 @@ class _RejectPaymentSheet extends StatefulWidget {
 }
 
 class _RejectPaymentSheetState extends State<_RejectPaymentSheet> {
+  static const _quickReasons = [
+    'Amount mismatch',
+    'Invalid reference',
+    'Unclear receipt',
+  ];
+
   final _formKey = GlobalKey<FormState>();
   final _reasonCtrl = TextEditingController();
   bool _submitting = false;
@@ -326,17 +540,18 @@ class _RejectPaymentSheetState extends State<_RejectPaymentSheet> {
   Future<void> _submit() async {
     if (_submitting) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final repo = NexusScope.read(context).repository;
     setState(() => _submitting = true);
     try {
       if (widget.isFinal) {
         await repo.rejectFinalPayment(
-          widget.orderCode,
+          widget.wf.code,
           reason: _reasonCtrl.text.trim(),
         );
       } else {
         await repo.rejectInitialPayment(
-          widget.orderCode,
+          widget.wf.code,
           reason: _reasonCtrl.text.trim(),
         );
       }
@@ -359,6 +574,14 @@ class _RejectPaymentSheetState extends State<_RejectPaymentSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final pending = widget.isFinal
+        ? widget.wf.pendingStage2Payment
+        : widget.wf.pendingStage1Payment;
+    final amount = pending?.amount ??
+        (widget.isFinal
+            ? widget.wf.additionalChargeRemaining
+            : widget.wf.depositRequired);
+
     return PopScope(
       canPop: !_submitting,
       child: Form(
@@ -368,21 +591,90 @@ class _RejectPaymentSheetState extends State<_RejectPaymentSheet> {
           children: [
             BentoCard(
               padding: const EdgeInsets.all(14),
+              backgroundColor: NexusColors.surfaceMuted,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Text('RECEIPT RECAP', style: NexusTextStyles.eyebrow()),
+                  const SizedBox(height: 6),
+                  _BreakdownLine('Order Code', widget.wf.code),
+                  _BreakdownLine('Amount', formatUsd(amount), bold: true),
+                  if (pending != null) ...[
+                    _BreakdownLine(
+                      'Method',
+                      friendlyMethodLabel(pending.method),
+                    ),
+                    _BreakdownLine('Reference', pending.reference),
+                  ],
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: NexusColors.warningBg,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      'Returns to Retail for resubmission',
+                      style: NexusTextStyles.caption(
+                        color: NexusColors.warningText,
+                      ).copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            BentoCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Quick Reasons', style: NexusTextStyles.caption()),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final reason in _quickReasons)
+                        ActionChip(
+                          label: Text(reason),
+                          onPressed: _submitting
+                              ? null
+                              : () {
+                                  _reasonCtrl.text = reason;
+                                  setState(() {});
+                                },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
                   Text('Rejection Reason', style: NexusTextStyles.caption()),
                   const SizedBox(height: 6),
                   TextFormField(
                     controller: _reasonCtrl,
                     enabled: !_submitting,
+                    maxLength: 500,
                     maxLines: 3,
+                    textInputAction: TextInputAction.done,
                     decoration: const InputDecoration(
                       hintText: 'Explain why the payment receipt was rejected',
+                      counterText: '',
                     ),
-                    validator: (v) => (v == null || v.trim().length < 3)
-                        ? 'Please provide a rejection reason'
-                        : null,
+                    onFieldSubmitted: (_) => _submit(),
+                    validator: (v) {
+                      final trimmed = (v ?? '').trim();
+                      if (trimmed.length < 3) {
+                        return 'Please provide a rejection reason';
+                      }
+                      if (trimmed.length > 500) {
+                        return 'Max 500 characters';
+                      }
+                      return null;
+                    },
                   ),
                 ],
               ),
@@ -392,6 +684,7 @@ class _RejectPaymentSheetState extends State<_RejectPaymentSheet> {
               label: _submitting ? 'Rejecting...' : 'Confirm Rejection',
               color: NexusColors.dangerText,
               icon: CupertinoIcons.xmark_circle_fill,
+              isLoading: _submitting,
               onPressed: _submitting ? null : _submit,
             ),
           ],
@@ -455,6 +748,7 @@ class _CollectAndConfirmSheetState extends State<_CollectAndConfirmSheet> {
     if (!_stage2Submitted && !(_formKey.currentState?.validate() ?? false)) {
       return;
     }
+    FocusManager.instance.primaryFocus?.unfocus();
     final repo = NexusScope.read(context).repository;
     setState(() => _submitting = true);
     try {
@@ -556,33 +850,23 @@ class _CollectAndConfirmSheetState extends State<_CollectAndConfirmSheet> {
                   children: [
                     Text('Payment Method', style: NexusTextStyles.caption()),
                     const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
+                    Column(
                       children: [
-                        for (final m in _methods)
-                          ChoiceChip(
-                            label: Text(m.$2),
-                            selected: _method == m.$1,
-                            showCheckmark: false,
-                            shape: const StadiumBorder(),
-                            selectedColor: NexusColors.neutralPurpleBg,
-                            side: BorderSide(
-                              color: _method == m.$1
-                                  ? NexusColors.billingAccent
-                                      .withValues(alpha: 0.45)
-                                  : NexusColors.borderSubtle,
-                              width: _method == m.$1 ? 1.2 : 0.8,
-                            ),
-                            labelStyle: NexusTextStyles.caption(
-                              color: _method == m.$1
-                                  ? NexusColors.billingAccent
-                                  : NexusColors.textPrimary,
-                            ).copyWith(fontWeight: FontWeight.w600),
-                            onSelected: _submitting
-                                ? null
-                                : (_) => setState(() => _method = m.$1),
-                          ),
+                        Row(
+                          children: [
+                            Expanded(child: _buildMethodChip(_methods[0])),
+                            const SizedBox(width: 8),
+                            Expanded(child: _buildMethodChip(_methods[1])),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(child: _buildMethodChip(_methods[2])),
+                            const SizedBox(width: 8),
+                            Expanded(child: _buildMethodChip(_methods[3])),
+                          ],
+                        ),
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -591,22 +875,32 @@ class _CollectAndConfirmSheetState extends State<_CollectAndConfirmSheet> {
                     TextFormField(
                       controller: _refCtrl,
                       enabled: !_submitting,
+                      maxLength: 100,
+                      textInputAction: TextInputAction.next,
                       decoration: InputDecoration(
                         hintText: 'ADJ-${wf.code}',
+                        counterText: '',
                       ),
-                      validator: (v) => (v == null || v.trim().isEmpty)
-                          ? 'Reference is required'
-                          : null,
+                      validator: (v) {
+                        final trimmed = (v ?? '').trim();
+                        if (trimmed.isEmpty) return 'Reference is required';
+                        if (trimmed.length > 100) return 'Max 100 characters';
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 10),
                     Text('Note (Optional)', style: NexusTextStyles.caption()),
                     const SizedBox(height: 6),
-                    TextField(
+                    TextFormField(
                       controller: _noteCtrl,
                       enabled: !_submitting,
+                      maxLength: 500,
+                      textInputAction: TextInputAction.done,
                       decoration: const InputDecoration(
                         hintText: 'Billing office receipt note',
+                        counterText: '',
                       ),
+                      onFieldSubmitted: (_) => _submit(),
                     ),
                   ],
                 ),
@@ -620,11 +914,46 @@ class _CollectAndConfirmSheetState extends State<_CollectAndConfirmSheet> {
                       : 'Collect & Confirm (${formatUsd(_amount)})',
               color: NexusColors.billingAccent,
               icon: CupertinoIcons.checkmark_shield_fill,
+              isLoading: _submitting,
               onPressed: _submitting ? null : _submit,
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildMethodChip((String, String) method) {
+    final selected = _method == method.$1;
+    return ChoiceChip(
+      label: SizedBox(
+        width: double.infinity,
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(method.$2),
+          ),
+        ),
+      ),
+      selected: selected,
+      showCheckmark: false,
+      shape: const StadiumBorder(),
+      selectedColor: NexusColors.neutralPurpleBg,
+      side: BorderSide(
+        color: selected
+            ? NexusColors.billingAccent.withValues(alpha: 0.45)
+            : NexusColors.borderSubtle,
+        width: selected ? 1.2 : 0.8,
+      ),
+      labelStyle: NexusTextStyles.caption(
+        color: selected ? NexusColors.billingAccent : NexusColors.textPrimary,
+      ).copyWith(fontWeight: FontWeight.w600),
+      onSelected: _submitting
+          ? null
+          : (_) {
+              HapticFeedback.selectionClick();
+              setState(() => _method = method.$1);
+            },
     );
   }
 }
@@ -633,12 +962,14 @@ class _InitialDepositCard extends StatelessWidget {
   const _InitialDepositCard({
     required this.wf,
     required this.busy,
+    required this.onTap,
     required this.onConfirm,
     required this.onReject,
   });
 
   final OrderWorkflowModel wf;
   final bool busy;
+  final VoidCallback onTap;
   final VoidCallback onConfirm;
   final VoidCallback onReject;
 
@@ -648,6 +979,7 @@ class _InitialDepositCard extends StatelessWidget {
     final displayAmount = pending?.amount ?? wf.depositRequired;
 
     return BentoCard(
+      onTap: onTap,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -668,7 +1000,7 @@ class _InitialDepositCard extends StatelessWidget {
           Text(wf.customerName, style: NexusTextStyles.sectionTitle()),
           const SizedBox(height: 4),
           Text(
-            '${wf.planName} · ${wf.connectionCount} line(s)',
+            '${wf.planName} · ${formatLineCount(wf.connectionCount)}',
             style: NexusTextStyles.caption(),
           ),
           const SizedBox(height: 8),
@@ -695,7 +1027,7 @@ class _InitialDepositCard extends StatelessWidget {
                   _BreakdownLine('Reference', pending.reference),
                   _BreakdownLine(
                     'Submitted By',
-                    '${pending.submittedBy} · ${pending.submittedAt}',
+                    '${pending.submittedBy} · ${formatLocalTimestamp(pending.submittedAt)}',
                   ),
                   if (pending.note.isNotEmpty)
                     _BreakdownLine('Note', pending.note),
@@ -739,6 +1071,7 @@ class _FinalChargeCard extends StatelessWidget {
   const _FinalChargeCard({
     required this.wf,
     required this.busy,
+    required this.onTap,
     required this.onConfirmZeroOrSubmitted,
     required this.onReject,
     required this.onCollectAndConfirm,
@@ -746,6 +1079,7 @@ class _FinalChargeCard extends StatelessWidget {
 
   final OrderWorkflowModel wf;
   final bool busy;
+  final VoidCallback onTap;
   final VoidCallback onConfirmZeroOrSubmitted;
   final VoidCallback onReject;
   final VoidCallback onCollectAndConfirm;
@@ -757,6 +1091,7 @@ class _FinalChargeCard extends StatelessWidget {
     final isZeroCase = remaining <= 0 && pending == null;
 
     return BentoCard(
+      onTap: onTap,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -779,7 +1114,7 @@ class _FinalChargeCard extends StatelessWidget {
           Text(wf.customerName, style: NexusTextStyles.sectionTitle()),
           const SizedBox(height: 4),
           Text(
-            '${wf.planName} · ${wf.connectionCount} line(s)',
+            '${wf.planName} · ${formatLineCount(wf.connectionCount)}',
             style: NexusTextStyles.caption(),
           ),
           const SizedBox(height: 8),
@@ -816,7 +1151,7 @@ class _FinalChargeCard extends StatelessWidget {
                   _BreakdownLine('Reference', pending.reference),
                   _BreakdownLine(
                     'Submitted By',
-                    '${pending.submittedBy} · ${pending.submittedAt}',
+                    '${pending.submittedBy} · ${formatLocalTimestamp(pending.submittedAt)}',
                   ),
                   if (pending.note.isNotEmpty)
                     _BreakdownLine('Note', pending.note),

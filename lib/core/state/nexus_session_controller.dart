@@ -1,17 +1,23 @@
+import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/data/nexus_repository.dart';
+import 'package:app_nexus_service/core/state/nexus_notification_controller.dart';
 
 /// Shared application state managing authentication session, role, and data refresh version.
 class NexusSessionController extends ChangeNotifier {
   NexusSessionController({
     required this.repository,
     SessionState? initialSession,
+    this.onBeforeLogout,
   }) : _session = initialSession ?? SessionState.anonymous;
 
   final NexusRepository repository;
+  Future<void> Function()? onBeforeLogout;
   SessionState _session;
   bool _busy = false;
+  bool _restoringSession = false;
+  bool _awaitingInteractiveAuthRoute = false;
   int _dataVersion = 0;
   int _authEpoch = 0;
   bool _disposed = false;
@@ -21,6 +27,8 @@ class NexusSessionController extends ChangeNotifier {
   NexusRole get role => _session.nexusRole;
   bool get isAuthenticated => _session.isAuthenticated;
   bool get isBusy => _busy;
+  bool get isRestoringSession => _restoringSession;
+  bool get isAwaitingInteractiveAuthRoute => _awaitingInteractiveAuthRoute;
   int get dataVersion => _dataVersion;
   String? get pendingDeepLink => _pendingDeepLink;
 
@@ -78,13 +86,16 @@ class NexusSessionController extends ChangeNotifier {
   /// Restores the server cookie session if reachable; ignores offline startup errors.
   Future<void> restoreSession() async {
     final startEpoch = _authEpoch;
+    _restoringSession = true;
     try {
       final fetched = await repository.fetchSession();
       if (_disposed || _busy || startEpoch != _authEpoch) return;
       _session = fetched;
-      _safeNotify();
     } catch (_) {
       // Keep anonymous fallback when server is offline or unreachable on launch.
+    } finally {
+      _restoringSession = false;
+      _safeNotify();
     }
   }
 
@@ -104,10 +115,18 @@ class NexusSessionController extends ChangeNotifier {
     try {
       _session = await repository.login(username, password);
       _dataVersion++;
+      _awaitingInteractiveAuthRoute = _session.isAuthenticated;
       return _session;
     } finally {
       _busy = false;
       _safeNotify();
+      if (_awaitingInteractiveAuthRoute) {
+        scheduleMicrotask(() {
+          if (_disposed || !_awaitingInteractiveAuthRoute) return;
+          _awaitingInteractiveAuthRoute = false;
+          _safeNotify();
+        });
+      }
     }
   }
 
@@ -140,19 +159,36 @@ class NexusSessionController extends ChangeNotifier {
         customerType: customerType,
       );
       _dataVersion++;
+      _awaitingInteractiveAuthRoute = _session.isAuthenticated;
       return _session;
     } finally {
       _busy = false;
       _safeNotify();
+      if (_awaitingInteractiveAuthRoute) {
+        scheduleMicrotask(() {
+          if (_disposed || !_awaitingInteractiveAuthRoute) return;
+          _awaitingInteractiveAuthRoute = false;
+          _safeNotify();
+        });
+      }
     }
   }
 
   Future<void> logout() async {
     _authEpoch++;
     _pendingDeepLink = null;
+    _awaitingInteractiveAuthRoute = false;
     _busy = true;
     _safeNotify();
     try {
+      final beforeLogout = onBeforeLogout;
+      if (beforeLogout != null) {
+        try {
+          await beforeLogout();
+        } catch (_) {
+          // Pre-logout cleanup (e.g., push token unregister) is best-effort.
+        }
+      }
       await repository.logout();
     } catch (_) {
       // Always clear local session even if server logout request fails.
@@ -165,13 +201,16 @@ class NexusSessionController extends ChangeNotifier {
   }
 }
 
-/// Inherited scope exposing [NexusSessionController] across the widget tree.
+/// Inherited scope exposing [NexusSessionController] and [NexusNotificationController].
 class NexusScope extends InheritedNotifier<NexusSessionController> {
   const NexusScope({
     super.key,
     required NexusSessionController controller,
+    required this.notifications,
     required super.child,
   }) : super(notifier: controller);
+
+  final NexusNotificationController notifications;
 
   static NexusSessionController of(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<NexusScope>();
@@ -185,5 +224,11 @@ class NexusScope extends InheritedNotifier<NexusSessionController> {
     assert(scope != null && scope.notifier != null,
         'NexusScope not found in widget tree.');
     return scope!.notifier!;
+  }
+
+  static NexusNotificationController notificationsOf(BuildContext context) {
+    final scope = context.getInheritedWidgetOfExactType<NexusScope>();
+    assert(scope != null, 'NexusScope not found in widget tree.');
+    return scope!.notifications;
   }
 }

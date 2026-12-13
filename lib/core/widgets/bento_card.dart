@@ -149,6 +149,7 @@ class BentoMetricTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final readableColor = NexusColors.readableAccent(accentColor);
     return BentoCard(
       padding: const EdgeInsets.all(16),
       onTap: onTap,
@@ -170,11 +171,18 @@ class BentoMetricTile extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 10),
-          Text(
-            value,
-            style: NexusTextStyles.metricHero(fontSize: 22, color: accentColor),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: NexusTextStyles.metricHero(
+                fontSize: 22,
+                color: readableColor,
+              ),
+              maxLines: 1,
+              softWrap: false,
+            ),
           ),
           const SizedBox(height: 4),
           Text(
@@ -225,22 +233,26 @@ class BentoMiniBarChart extends StatelessWidget {
                   borderRadius: BorderRadius.circular(999),
                 ),
                 alignment: Alignment.bottomCenter,
-                child: Container(
-                  height: (values[i].clamp(0.15, 1.0) * height),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(999),
-                    gradient: i >= values.length - 2
-                        ? LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [color, color.withValues(alpha: 0.72)],
-                          )
-                        : null,
-                    color: i >= values.length - 2
-                        ? null
-                        : color.withValues(alpha: 0.28 + (values[i] * 0.35)),
-                  ),
-                ),
+                child: values[i] <= 0
+                    ? const SizedBox.shrink()
+                    : Container(
+                        height: (values[i].clamp(0.15, 1.0) * height),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(999),
+                          gradient: i >= values.length - 2
+                              ? LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [color, color.withValues(alpha: 0.72)],
+                                )
+                              : null,
+                          color: i >= values.length - 2
+                              ? null
+                              : color.withValues(
+                                  alpha: 0.28 + (values[i] * 0.35),
+                                ),
+                        ),
+                      ),
               ),
             ),
             if (i != values.length - 1) const SizedBox(width: 4),
@@ -314,6 +326,7 @@ class BentoErrorCard extends StatelessWidget {
             onPressed: onRetry,
             style: TextButton.styleFrom(
               foregroundColor: NexusColors.dangerText,
+              minimumSize: const Size(48, 36),
               visualDensity: VisualDensity.compact,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
@@ -403,15 +416,16 @@ class NexusHeaderActionPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final fill = NexusColors.buttonFill(color);
     return FilledButton.icon(
       onPressed: onPressed,
       style: FilledButton.styleFrom(
-        backgroundColor: color,
+        backgroundColor: fill,
         foregroundColor: Colors.white,
         disabledBackgroundColor: NexusColors.surfaceMuted,
         disabledForegroundColor: NexusColors.textTertiary,
         elevation: 0,
-        minimumSize: const Size(0, 36),
+        minimumSize: const Size(0, 40),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         shape: const StadiumBorder(),
         padding: const EdgeInsets.symmetric(horizontal: 13),

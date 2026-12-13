@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:app_nexus_service/core/data/live_nexus_repository.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
@@ -330,8 +332,9 @@ void main() {
       expect(accountId, isNotNull);
       expect(accountId!, hasLength(16));
 
-      // --- Part B: Customer Dial-Up (D, hasNexusLandline: false) -> Stage 2 -> Cancel -> Deposit + Stage 2 Refunds ---
-      final dialReq = await customerRepo.createCustomerRequest(
+      // --- Part B: Retail walk-in Dial-Up (D, hasNexusLandline: false) -> Stage 2 -> Cancel -> Deposit + Stage 2 Refunds ---
+      final dialReq = await retailRepo.createRequest(
+        customerId: custProfile.id,
         planId: dialUpPlan.id,
         hasNexusLandline: false,
         connectionCount: 1,
@@ -523,6 +526,9 @@ void main() {
       final overdueConns = await leadRepo.listConnections(overdueOnly: true);
       expect(overdueConns, isA<List<ConnectionModel>>());
 
+      final searchedConns = await leadRepo.listConnections(query: orderCode);
+      expect(searchedConns.any((c) => c.accountId == accountId), isTrue);
+
       // Admin read-only checks (verifies GET /orders/search -> 200 OK & bulk connectionCount > 1)
       final adminOrders = await adminRepo.listOrders();
       final adminConns = await adminRepo.listConnections();
@@ -626,6 +632,93 @@ void main() {
       expect(connectedNoHw.status, 'Connected');
       expect(connectedNoHw.accountId, isNotNull);
       expect(connectedNoHw.accountId!, hasLength(16));
+
+      // --- Part F: Persisted Role Notifications & Real-Time SSE (/api/notifications*) ---
+      final custFeed = await customerRepo.listNotifications(limit: 50);
+      expect(custFeed.items, isNotEmpty);
+      expect(custFeed.items.every((n) => n.role == 'Customer'), isTrue);
+      expect(custFeed.unreadCount, greaterThan(0));
+
+      final billingFeedBefore = await billingRepo.listNotifications(limit: 50);
+      expect(billingFeedBefore.items, isNotEmpty);
+      expect(billingFeedBefore.unreadCount, greaterThan(0));
+      final firstBillingNoti =
+          billingFeedBefore.items.firstWhere((n) => !n.isRead);
+      await billingRepo.markNotificationRead(firstBillingNoti.id);
+      final billingFeedAfterOne = await billingRepo.listNotifications(limit: 50);
+      expect(
+        billingFeedAfterOne.unreadCount,
+        billingFeedBefore.unreadCount - 1,
+      );
+      await billingRepo.markAllNotificationsRead();
+      final billingFeedAfterAll = await billingRepo.listNotifications(limit: 50);
+      expect(billingFeedAfterAll.unreadCount, 0);
+
+      // Verify live SSE delivery on Billing when Retail submits a deposit
+      final sseCancel = CancelToken();
+      final sseOpened = Completer<void>();
+      final sseReceived = Completer<RoleNotificationModel>();
+      final sseReq = await retailRepo.createRequest(
+        customerId: custProfile.id,
+        planId: broadbandPlan.id,
+        hasNexusLandline: true,
+        connectionCount: 1,
+      );
+      final sseOrder = await retailRepo.confirmRequest(sseReq.id);
+      final sseSub = billingRepo
+          .openNotificationStream(
+            cancelToken: sseCancel,
+            onOpen: () {
+              if (!sseOpened.isCompleted) sseOpened.complete();
+            },
+          )
+          .listen((item) {
+            if (item.orderCode == sseOrder.code && !sseReceived.isCompleted) {
+              sseReceived.complete(item);
+            }
+          });
+      try {
+        await sseOpened.future.timeout(const Duration(seconds: 5));
+        final sseWf = await retailRepo.getOrderWorkflow(sseOrder.code);
+        final sseDeposit =
+            (sseWf.depositRequired - sseWf.depositCollected)
+                .clamp(0.0, double.infinity);
+        await retailRepo.submitInitialPayment(
+          sseOrder.code,
+          amount: sseDeposit,
+          method: sseDeposit > 0 ? 'Cash' : 'Waiver',
+          reference: 'DEP-${sseOrder.code}',
+          note: 'Live SSE delivery smoke check',
+        );
+        final streamed =
+            await sseReceived.future.timeout(const Duration(seconds: 5));
+        expect(streamed.role, 'Billing');
+        expect(streamed.orderCode, sseOrder.code);
+        expect(streamed.route, '/billing/confirmations');
+        expect(streamed.isRead, isFalse);
+      } finally {
+        sseCancel.cancel('smoke test complete');
+        await sseSub.cancel();
+      }
+
+      // --- Part G: Per-User FCM Push Token Lifecycle (/api/push-tokens) ---
+      const smokePushToken = 'fcm-smoke-device-token-2026-0001';
+      await customerRepo.registerPushToken(smokePushToken, platform: 'android');
+      // Duplicate idempotent upsert
+      await customerRepo.registerPushToken(smokePushToken, platform: 'android');
+      // Shared-device reassignment to Billing strips Customer ownership
+      await billingRepo.registerPushToken(smokePushToken, platform: 'android');
+      // Prior user's unregister is a safe no-op and does not strip Billing's token
+      await customerRepo.unregisterPushToken(smokePushToken);
+      // Current owner cleanly removes the token
+      await billingRepo.unregisterPushToken(smokePushToken);
+      // Invalid short token fails with HTTP 400 ProblemDetails
+      await expectLater(
+        () => customerRepo.registerPushToken('bad'),
+        throwsA(
+          isA<NexusApiException>().having((e) => e.statusCode, 'statusCode', 400),
+        ),
+      );
 
       await Future.wait([
         customerRepo.logout(),

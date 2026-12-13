@@ -17,7 +17,7 @@ enum NexusRole {
     shortLabel: 'Customer',
     demoUsername: 'customer.demo',
     displayName: 'Tran Minh B',
-    subtitle: 'CUS-000001 · Orders & Billing',
+    subtitle: 'Orders & Billing',
     defaultRoute: '/customer/overview',
     accent: NexusColors.customerAccent,
   ),
@@ -62,7 +62,7 @@ enum NexusRole {
     shortLabel: 'Admin',
     demoUsername: 'admin.demo',
     displayName: 'Operations Lead',
-    subtitle: 'Executive Overview & Approvals',
+    subtitle: 'Executive Overview & Inventory',
     defaultRoute: '/admin/overview',
     accent: NexusColors.adminAccent,
   );

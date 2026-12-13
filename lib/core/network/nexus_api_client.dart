@@ -23,6 +23,52 @@ class NexusApiException implements Exception {
   String toString() => message;
 }
 
+/// Single parsed Server-Sent Events (SSE) frame.
+class SseEvent {
+  const SseEvent({
+    required this.event,
+    required this.data,
+  });
+
+  final String event;
+  final String data;
+}
+
+/// Decodes a UTF-8 SSE byte stream into discrete [SseEvent] frames.
+Stream<SseEvent> parseSseByteStream(Stream<List<int>> byteStream) async* {
+  String eventName = 'message';
+  final dataLines = <String>[];
+
+  await for (final line in byteStream.transform(utf8.decoder).transform(const LineSplitter())) {
+    if (line.isEmpty) {
+      if (dataLines.isNotEmpty) {
+        yield SseEvent(event: eventName, data: dataLines.join('\n'));
+        dataLines.clear();
+      }
+      eventName = 'message';
+      continue;
+    }
+    if (line.startsWith(':')) {
+      continue;
+    }
+    final colonIndex = line.indexOf(':');
+    final field = colonIndex == -1 ? line : line.substring(0, colonIndex);
+    var value = colonIndex == -1 ? '' : line.substring(colonIndex + 1);
+    if (value.startsWith(' ')) {
+      value = value.substring(1);
+    }
+    if (field == 'event') {
+      eventName = value.trim().isEmpty ? 'message' : value.trim();
+    } else if (field == 'data') {
+      dataLines.add(value);
+    }
+  }
+
+  if (dataLines.isNotEmpty) {
+    yield SseEvent(event: eventName, data: dataLines.join('\n'));
+  }
+}
+
 /// Generates a 24-36 char alphanumeric-hyphen operation ID for idempotent mutations.
 String generateOperationId([String prefix = 'MOB']) {
   final cleanPrefix = prefix.replaceAll(RegExp(r'[^a-zA-Z0-9-]'), '').toUpperCase();
@@ -175,6 +221,47 @@ class NexusApiClient {
       }
       return Uint8List.fromList(data);
     } on DioException catch (e) {
+      throw _mapDioError(e);
+    }
+  }
+
+  /// Opens an authenticated Server-Sent Events stream using the shared cookie jar.
+  Stream<SseEvent> openSseStream(
+    String path, {
+    required CancelToken cancelToken,
+    void Function()? onOpen,
+  }) async* {
+    try {
+      final response = await _dio.get<ResponseBody>(
+        path,
+        cancelToken: cancelToken,
+        options: Options(
+          responseType: ResponseType.stream,
+          receiveTimeout: Duration.zero,
+          extra: {'sessionEpoch': _sessionEpoch},
+          headers: const {
+            'Accept': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+          },
+        ),
+      );
+      if (cancelToken.isCancelled) return;
+      final body = response.data;
+      if (body == null) return;
+      onOpen?.call();
+      final byteStream = body.stream.map<List<int>>((chunk) => chunk);
+      await for (final event in parseSseByteStream(byteStream)) {
+        if (cancelToken.isCancelled) return;
+        yield event;
+      }
+    } on DioException catch (e) {
+      final errBody = e.response?.data;
+      if (errBody is ResponseBody) {
+        unawaited(errBody.stream.drain<void>().catchError((_) {}));
+      }
+      if (cancelToken.isCancelled || e.type == DioExceptionType.cancel) {
+        return;
+      }
       throw _mapDioError(e);
     }
   }

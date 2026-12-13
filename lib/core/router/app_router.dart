@@ -43,8 +43,10 @@ NexusRole? requiredRoleForPath(String path) {
 GoRouter createAppRouter(
   NexusSessionController controller, {
   String initialLocation = '/splash',
+  GlobalKey<NavigatorState>? navigatorKey,
 }) {
   return GoRouter(
+    navigatorKey: navigatorKey,
     initialLocation: initialLocation,
     refreshListenable: controller,
     redirect: (context, state) {
@@ -55,11 +57,28 @@ GoRouter createAppRouter(
             : '/public/home';
       }
       if (path.startsWith('/public')) {
-        controller.clearPendingDeepLink();
+        if (!controller.isRestoringSession) {
+          controller.clearPendingDeepLink();
+        }
         return null;
       }
-      if (path == '/splash' || path.startsWith('/auth')) {
+      if (path == '/splash') {
         return null;
+      }
+      if (path.startsWith('/auth')) {
+        if (!controller.isAuthenticated ||
+            controller.isAwaitingInteractiveAuthRoute) {
+          return null;
+        }
+        final pending = controller.pendingDeepLink;
+        if (pending != null) {
+          final pendingRole = requiredRoleForPath(pending);
+          controller.clearPendingDeepLink();
+          if (pendingRole == controller.role) {
+            return pending;
+          }
+        }
+        return controller.role.defaultRoute;
       }
       final expectedRole = requiredRoleForPath(path);
       if (expectedRole == null) {

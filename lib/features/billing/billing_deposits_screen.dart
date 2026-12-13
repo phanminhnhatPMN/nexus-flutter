@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/network/nexus_api_client.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
@@ -9,6 +10,7 @@ import 'package:app_nexus_service/core/widgets/liquid_glass_nav_bar.dart';
 import 'package:app_nexus_service/core/widgets/nexus_sheet_helpers.dart';
 import 'package:app_nexus_service/core/widgets/page_header.dart';
 import 'package:app_nexus_service/core/widgets/status_pill.dart';
+import 'package:app_nexus_service/features/shared/order_detail_sheet.dart';
 
 /// Billing Security Deposit Ledger screen (`Collect`, `Refund`, and Stage 2 Refunds per Order).
 class BillingDepositsScreen extends StatefulWidget {
@@ -19,10 +21,12 @@ class BillingDepositsScreen extends StatefulWidget {
 }
 
 class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
+  String _filter = 'all'; // 'all' | 'refund' | 'held'
   bool _loading = false;
   bool _hasLoaded = false;
   String? _error;
   int _loadSeq = 0;
+  String? _openingOrderCode;
 
   bool _initialized = false;
   int _lastDataVersion = -1;
@@ -137,6 +141,43 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
     await _load();
   }
 
+  Future<void> _openDepositOrderDetail(DepositLedgerModel dep) async {
+    if (_openingOrderCode != null) return;
+    final cached = _closedWorkflows[dep.orderCode];
+    if (cached != null) {
+      await showOrderDetailSheet(
+        context,
+        cached.order,
+        fetchLiveDetail: false,
+        onUpdated: _onMutated,
+      );
+      return;
+    }
+    setState(() => _openingOrderCode = dep.orderCode);
+    try {
+      final wf =
+          await NexusScope.read(context).repository.getOrderWorkflow(dep.orderCode);
+      if (!mounted) return;
+      setState(() => _openingOrderCode = null);
+      await showOrderDetailSheet(
+        context,
+        wf.order,
+        fetchLiveDetail: false,
+        onUpdated: _onMutated,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _openingOrderCode = null);
+      showNexusToast(
+        context,
+        e is NexusApiException
+            ? e.message
+            : 'Unable to load order ${dep.orderCode}.',
+        isError: true,
+      );
+    }
+  }
+
   void _showDepositActionSheet(
     DepositLedgerModel dep, {
     required bool isRefund,
@@ -147,10 +188,13 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
     );
     showNexusBottomSheet<void>(
       context,
-      title: isRefund ? 'Disburse Deposit Refund' : 'Collect Security Deposit',
-      subtitle: 'Order ${dep.orderCode} · ${formatUsd(amount)}',
+      title: isRefund
+          ? 'Disburse Security Deposit Refund'
+          : 'Collect Security Deposit',
+      subtitle: 'Order ${dep.orderCode} · ${dep.customerName}',
       child: _DepositActionSheet(
         orderCode: dep.orderCode,
+        customerName: dep.customerName,
         amount: amount,
         isRefund: isRefund,
         onCompleted: (method) async {
@@ -169,6 +213,7 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
   }
 
   void _showStage2RefundSheet(
+    DepositLedgerModel dep,
     OrderWorkflowModel wf,
     double refundableExtra,
   ) {
@@ -176,9 +221,10 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
     showNexusBottomSheet<void>(
       context,
       title: 'Refund Post-Survey Extra Fee',
-      subtitle: 'Order ${wf.code} · ${formatUsd(refundableExtra)}',
+      subtitle: 'Order ${wf.code} · ${dep.customerName}',
       child: _Stage2RefundSheet(
         orderCode: wf.code,
+        customerName: dep.customerName,
         amount: refundableExtra,
         onRefunded: (method) async {
           if (!mounted) {
@@ -208,6 +254,17 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
             !d.needsReconciliation)
         .length;
 
+    final filteredDeposits = switch (_filter) {
+      'refund' => _deposits
+          .where((d) =>
+              d.status == 'RefundPending' &&
+              d.refundableAmount > 0 &&
+              !d.needsReconciliation)
+          .toList(),
+      'held' => _deposits.where((d) => d.balanceHeld > 0).toList(),
+      _ => _deposits,
+    };
+
     return RefreshIndicator(
       color: NexusColors.billingAccent,
       onRefresh: _load,
@@ -228,6 +285,7 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
                     value: formatUsd(totalHeld),
                     subtitle: 'Across active & closing orders',
                     accentColor: NexusColors.billingAccent,
+                    onTap: () => setState(() => _filter = 'held'),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -237,11 +295,24 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
                     value:
                         '$refundQueueCount ${refundQueueCount == 1 ? 'order' : 'orders'}',
                     subtitle: 'Ready for payout disbursement',
-                    accentColor: NexusColors.infoText,
+                    accentColor: NexusColors.warningText,
+                    onTap: () => setState(() => _filter = 'refund'),
                   ),
                 ),
               ],
             ),
+          ),
+          const SizedBox(height: 12),
+          NexusSegmentedPill<String>(
+            values: const ['all', 'refund', 'held'],
+            selected: _filter,
+            accentColor: NexusColors.billingAccent,
+            labelBuilder: (v) => switch (v) {
+              'refund' => 'Refund Due',
+              'held' => 'Held',
+              _ => 'All',
+            },
+            onChanged: (v) => setState(() => _filter = v),
           ),
           const SizedBox(height: 14),
           if (_loading && !_hasLoaded)
@@ -252,16 +323,29 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
               message: _error!,
               onRetry: _load,
             )
-          else if (_deposits.isEmpty)
-            const BentoEmptyCard(
+          else if (filteredDeposits.isEmpty)
+            BentoEmptyCard(
               icon: CupertinoIcons.shield_lefthalf_fill,
               iconColor: NexusColors.neutralPurpleText,
               iconBackground: NexusColors.neutralPurpleBg,
-              title: 'No deposit entries',
-              subtitle: 'No deposit ledger entries recorded yet.',
+              title: _filter == 'all'
+                  ? 'No deposit entries'
+                  : 'No matching deposits',
+              subtitle: _filter == 'refund'
+                  ? 'No deposits are currently awaiting refund disbursement.'
+                  : _filter == 'held'
+                      ? 'No deposits currently hold an active balance.'
+                      : 'No deposit ledger entries recorded yet.',
+              action: _filter != 'all'
+                  ? NexusSecondaryButton(
+                      label: 'Show All',
+                      compact: true,
+                      onPressed: () => setState(() => _filter = 'all'),
+                    )
+                  : null,
             )
           else
-            for (final dep in _deposits) ...[
+            for (final dep in filteredDeposits) ...[
               Builder(
                 builder: (context) {
                   final canRefund = dep.status == 'RefundPending' &&
@@ -280,6 +364,7 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
                         );
 
                   return BentoCard(
+                    onTap: () => _openDepositOrderDetail(dep),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -291,7 +376,6 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
                                   ? 'NeedsReconciliation'
                                   : dep.status,
                             ),
-                            StatusPill.forOrderStatus(dep.orderStatus),
                           ],
                           trailing: dep.bulkDiscountPercent > 0
                               ? Container(
@@ -312,28 +396,19 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
                                     ),
                                   ),
                                 )
-                              : Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: NexusColors.surfaceMuted,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    '${dep.connectionCount}L',
-                                    style: NexusTextStyles.monoCode(
-                                      fontSize: 11.5,
-                                      color: NexusColors.textSecondary,
-                                    ),
-                                  ),
-                                ),
+                              : const BentoChevronCircle(),
                         ),
                         const SizedBox(height: 10),
                         Text(dep.customerName,
                             style: NexusTextStyles.sectionTitle()),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${friendlyOrderStatusLabel(dep.orderStatus)} · ${formatLineCount(dep.connectionCount)}',
+                          style: NexusTextStyles.caption(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 6),
                         Wrap(
                           spacing: 8,
                           runSpacing: 6,
@@ -367,10 +442,12 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
                                 child: _LedgerCol(
                                     'Gross', formatUsd(dep.grossDeposit)),
                               ),
+                              const SizedBox(width: 6),
                               Expanded(
                                 child: _LedgerCol(
                                     'Required', formatUsd(dep.requiredAmount)),
                               ),
+                              const SizedBox(width: 6),
                               Expanded(
                                 child: _LedgerCol(
                                   'Held',
@@ -383,20 +460,20 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
                         ),
                         if (dep.needsReconciliation) ...[
                           const SizedBox(height: 10),
-                          _DepositGuidanceStrip(
-                            text: 'Reconcile legacy deposit in Web Portal',
+                          const _DepositGuidanceStrip(
+                            text: 'Review deposit record in Web Portal',
                             isWarning: true,
                           ),
                         ] else if (dep.orderStatus == 'Pending') ...[
                           const SizedBox(height: 10),
-                          _DepositGuidanceStrip(
-                            text: 'Submit Stage 1 deposit from Retail Orders',
+                          const _DepositGuidanceStrip(
+                            text: 'Submit security deposit from Retail Orders',
                           ),
                         ] else if (dep.orderStatus ==
                             'PendingInitialBilling') ...[
                           const SizedBox(height: 10),
-                          _DepositGuidanceStrip(
-                            text: 'Awaiting Billing confirmation in Confirm tab',
+                          const _DepositGuidanceStrip(
+                            text: 'Waiting for confirmation in Confirm tab',
                           ),
                         ] else if (canRefund || canCollectLegacy) ...[
                           const SizedBox(height: 12),
@@ -406,7 +483,7 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
                                 : 'Collect ${formatUsd(dep.remainingToCollect)}',
                             compact: true,
                             color: canRefund
-                                ? NexusColors.infoText
+                                ? NexusColors.retailButtonBg
                                 : NexusColors.billingAccent,
                             icon: canRefund
                                 ? CupertinoIcons.arrow_uturn_left_circle_fill
@@ -423,9 +500,10 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
                             label:
                                 'Refund Extra Fee (${formatUsd(refundableExtra)})',
                             compact: true,
-                            foregroundColor: NexusColors.infoText,
+                            foregroundColor: NexusColors.warningText,
                             icon: CupertinoIcons.arrow_uturn_left_circle_fill,
                             onPressed: () => _showStage2RefundSheet(
+                              dep,
                               closedWf,
                               refundableExtra,
                             ),
@@ -447,12 +525,14 @@ class _BillingDepositsScreenState extends State<BillingDepositsScreen> {
 class _DepositActionSheet extends StatefulWidget {
   const _DepositActionSheet({
     required this.orderCode,
+    required this.customerName,
     required this.amount,
     required this.isRefund,
     required this.onCompleted,
   });
 
   final String orderCode;
+  final String customerName;
   final double amount;
   final bool isRefund;
   final Future<void> Function(String method) onCompleted;
@@ -470,7 +550,7 @@ class _DepositActionSheetState extends State<_DepositActionSheet> {
 
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _refCtrl;
-  late final TextEditingController _noteCtrl;
+  final _noteCtrl = TextEditingController();
   late final String _operationId;
 
   String _method = 'BankTransfer';
@@ -485,11 +565,6 @@ class _DepositActionSheetState extends State<_DepositActionSheet> {
           ? 'REFUND-${widget.orderCode}'
           : 'DEP-${widget.orderCode}',
     );
-    _noteCtrl = TextEditingController(
-      text: widget.isRefund
-          ? 'Disbursed deposit refund upon closure'
-          : 'Collected security deposit at Billing Office',
-    );
   }
 
   @override
@@ -502,6 +577,7 @@ class _DepositActionSheetState extends State<_DepositActionSheet> {
   Future<void> _submit() async {
     if (_submitting) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final repo = NexusScope.read(context).repository;
     setState(() => _submitting = true);
     try {
@@ -543,6 +619,15 @@ class _DepositActionSheetState extends State<_DepositActionSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final isRefund = widget.isRefund;
+    final accentText =
+        isRefund ? NexusColors.warningText : NexusColors.billingAccent;
+    final chipBg =
+        isRefund ? NexusColors.warningBg : NexusColors.neutralPurpleBg;
+    final quickNotes = isRefund
+        ? const ['Order cancelled', 'Service not feasible', 'Line terminated']
+        : const ['Counter deposit receipt', 'Verified bank slip'];
+
     return PopScope(
       canPop: !_submitting,
       child: Form(
@@ -550,6 +635,45 @@ class _DepositActionSheetState extends State<_DepositActionSheet> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            BentoCard(
+              padding: const EdgeInsets.all(14),
+              backgroundColor:
+                  isRefund ? NexusColors.warningBg : NexusColors.neutralPurpleBg,
+              borderColor: accentText.withValues(alpha: 0.25),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isRefund ? 'PAYOUT SUMMARY' : 'COLLECTION SUMMARY',
+                          style: NexusTextStyles.eyebrow(color: accentText),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${widget.customerName} · ${widget.orderCode}',
+                          style: NexusTextStyles.caption(
+                            color: NexusColors.textPrimary,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    formatUsd(widget.amount),
+                    style: NexusTextStyles.metricHero(
+                      fontSize: 22,
+                      color: accentText,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
             BentoCard(
               padding: const EdgeInsets.all(14),
               child: Column(
@@ -567,22 +691,24 @@ class _DepositActionSheetState extends State<_DepositActionSheet> {
                           selected: _method == m.$1,
                           showCheckmark: false,
                           shape: const StadiumBorder(),
-                          selectedColor: NexusColors.neutralPurpleBg,
+                          selectedColor: chipBg,
                           side: BorderSide(
                             color: _method == m.$1
-                                ? NexusColors.billingAccent
-                                    .withValues(alpha: 0.45)
+                                ? accentText.withValues(alpha: 0.45)
                                 : NexusColors.borderSubtle,
                             width: _method == m.$1 ? 1.2 : 0.8,
                           ),
                           labelStyle: NexusTextStyles.caption(
                             color: _method == m.$1
-                                ? NexusColors.billingAccent
+                                ? accentText
                                 : NexusColors.textPrimary,
                           ).copyWith(fontWeight: FontWeight.w600),
                           onSelected: _submitting
                               ? null
-                              : (_) => setState(() => _method = m.$1),
+                              : (_) {
+                                  HapticFeedback.selectionClick();
+                                  setState(() => _method = m.$1);
+                                },
                         ),
                     ],
                   ),
@@ -592,27 +718,62 @@ class _DepositActionSheetState extends State<_DepositActionSheet> {
                   TextFormField(
                     controller: _refCtrl,
                     enabled: !_submitting,
+                    maxLength: 100,
+                    textInputAction: TextInputAction.next,
                     decoration: InputDecoration(
-                      hintText: widget.isRefund
+                      hintText: isRefund
                           ? 'REFUND-${widget.orderCode}'
                           : 'DEP-${widget.orderCode}',
+                      counterText: '',
                     ),
-                    validator: (v) => (v == null || v.trim().isEmpty)
-                        ? 'Reference code is required'
-                        : null,
+                    validator: (v) {
+                      final trimmed = (v ?? '').trim();
+                      if (trimmed.isEmpty) return 'Reference code is required';
+                      if (trimmed.length > 100) return 'Max 100 characters';
+                      return null;
+                    },
                   ),
                   const SizedBox(height: 10),
-                  Text('Voucher Note', style: NexusTextStyles.caption()),
+                  Text(
+                    isRefund ? 'Disbursement Note' : 'Voucher Note',
+                    style: NexusTextStyles.caption(),
+                  ),
                   const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final quick in quickNotes)
+                        ActionChip(
+                          label: Text(quick),
+                          onPressed: _submitting
+                              ? null
+                              : () {
+                                  _noteCtrl.text = quick;
+                                  setState(() {});
+                                },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   TextFormField(
                     controller: _noteCtrl,
                     enabled: !_submitting,
-                    decoration: const InputDecoration(
-                      hintText: 'Enter ledger voucher note',
+                    maxLength: 500,
+                    textInputAction: TextInputAction.done,
+                    decoration: InputDecoration(
+                      hintText: isRefund
+                          ? 'Enter reason for deposit refund'
+                          : 'Enter collection voucher note',
+                      counterText: '',
                     ),
-                    validator: (v) => (v == null || v.trim().isEmpty)
-                        ? 'Voucher note is required'
-                        : null,
+                    onFieldSubmitted: (_) => _submit(),
+                    validator: (v) {
+                      final trimmed = (v ?? '').trim();
+                      if (trimmed.isEmpty) return 'Voucher note is required';
+                      if (trimmed.length > 500) return 'Max 500 characters';
+                      return null;
+                    },
                   ),
                 ],
               ),
@@ -621,12 +782,13 @@ class _DepositActionSheetState extends State<_DepositActionSheet> {
             NexusPrimaryButton(
               label: _submitting
                   ? 'Submitting...'
-                  : widget.isRefund
+                  : isRefund
                       ? 'Confirm Refund ${formatUsd(widget.amount)}'
                       : 'Confirm Collection ${formatUsd(widget.amount)}',
-              color: widget.isRefund
-                  ? NexusColors.infoText
+              color: isRefund
+                  ? NexusColors.retailButtonBg
                   : NexusColors.billingAccent,
+              isLoading: _submitting,
               onPressed: _submitting ? null : _submit,
             ),
           ],
@@ -639,11 +801,13 @@ class _DepositActionSheetState extends State<_DepositActionSheet> {
 class _Stage2RefundSheet extends StatefulWidget {
   const _Stage2RefundSheet({
     required this.orderCode,
+    required this.customerName,
     required this.amount,
     required this.onRefunded,
   });
 
   final String orderCode;
+  final String customerName;
   final double amount;
   final Future<void> Function(String method) onRefunded;
 
@@ -657,11 +821,14 @@ class _Stage2RefundSheetState extends State<_Stage2RefundSheet> {
     ('BankTransfer', 'Bank Transfer'),
     ('Cheque', 'Cheque'),
   ];
+  static const _quickNotes = [
+    'Order cancelled',
+    'Service not feasible',
+  ];
 
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _refCtrl;
-  final _noteCtrl = TextEditingController(
-      text: 'Refund post-survey extra charge on cancelled order');
+  final _noteCtrl = TextEditingController();
   final String _operationId = generateOperationId('RF2');
 
   String _method = 'BankTransfer';
@@ -683,6 +850,7 @@ class _Stage2RefundSheetState extends State<_Stage2RefundSheet> {
   Future<void> _submit() async {
     if (_submitting) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final repo = NexusScope.read(context).repository;
     setState(() => _submitting = true);
     try {
@@ -722,6 +890,46 @@ class _Stage2RefundSheetState extends State<_Stage2RefundSheet> {
           children: [
             BentoCard(
               padding: const EdgeInsets.all(14),
+              backgroundColor: NexusColors.warningBg,
+              borderColor: NexusColors.warningText.withValues(alpha: 0.25),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'PAYOUT SUMMARY',
+                          style: NexusTextStyles.eyebrow(
+                            color: NexusColors.warningText,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${widget.customerName} · ${widget.orderCode}',
+                          style: NexusTextStyles.caption(
+                            color: NexusColors.textPrimary,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    formatUsd(widget.amount),
+                    style: NexusTextStyles.metricHero(
+                      fontSize: 22,
+                      color: NexusColors.warningText,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            BentoCard(
+              padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -737,22 +945,25 @@ class _Stage2RefundSheetState extends State<_Stage2RefundSheet> {
                           selected: _method == m.$1,
                           showCheckmark: false,
                           shape: const StadiumBorder(),
-                          selectedColor: NexusColors.neutralPurpleBg,
+                          selectedColor: NexusColors.warningBg,
                           side: BorderSide(
                             color: _method == m.$1
-                                ? NexusColors.billingAccent
+                                ? NexusColors.warningText
                                     .withValues(alpha: 0.45)
                                 : NexusColors.borderSubtle,
                             width: _method == m.$1 ? 1.2 : 0.8,
                           ),
                           labelStyle: NexusTextStyles.caption(
                             color: _method == m.$1
-                                ? NexusColors.billingAccent
+                                ? NexusColors.warningText
                                 : NexusColors.textPrimary,
                           ).copyWith(fontWeight: FontWeight.w600),
                           onSelected: _submitting
                               ? null
-                              : (_) => setState(() => _method = m.$1),
+                              : (_) {
+                                  HapticFeedback.selectionClick();
+                                  setState(() => _method = m.$1);
+                                },
                         ),
                     ],
                   ),
@@ -762,25 +973,55 @@ class _Stage2RefundSheetState extends State<_Stage2RefundSheet> {
                   TextFormField(
                     controller: _refCtrl,
                     enabled: !_submitting,
+                    maxLength: 100,
+                    textInputAction: TextInputAction.next,
                     decoration: InputDecoration(
                       hintText: 'RF2-${widget.orderCode}',
+                      counterText: '',
                     ),
-                    validator: (v) => (v == null || v.trim().isEmpty)
-                        ? 'Reference code is required'
-                        : null,
+                    validator: (v) {
+                      final trimmed = (v ?? '').trim();
+                      if (trimmed.isEmpty) return 'Reference code is required';
+                      if (trimmed.length > 100) return 'Max 100 characters';
+                      return null;
+                    },
                   ),
                   const SizedBox(height: 10),
-                  Text('Voucher Note', style: NexusTextStyles.caption()),
+                  Text('Disbursement Note', style: NexusTextStyles.caption()),
                   const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final quick in _quickNotes)
+                        ActionChip(
+                          label: Text(quick),
+                          onPressed: _submitting
+                              ? null
+                              : () {
+                                  _noteCtrl.text = quick;
+                                  setState(() {});
+                                },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   TextFormField(
                     controller: _noteCtrl,
                     enabled: !_submitting,
+                    maxLength: 500,
+                    textInputAction: TextInputAction.done,
                     decoration: const InputDecoration(
-                      hintText: 'Enter refund voucher note',
+                      hintText: 'Enter reason for extra fee refund',
+                      counterText: '',
                     ),
-                    validator: (v) => (v == null || v.trim().isEmpty)
-                        ? 'Voucher note is required'
-                        : null,
+                    onFieldSubmitted: (_) => _submit(),
+                    validator: (v) {
+                      final trimmed = (v ?? '').trim();
+                      if (trimmed.isEmpty) return 'Voucher note is required';
+                      if (trimmed.length > 500) return 'Max 500 characters';
+                      return null;
+                    },
                   ),
                 ],
               ),
@@ -790,8 +1031,9 @@ class _Stage2RefundSheetState extends State<_Stage2RefundSheet> {
               label: _submitting
                   ? 'Refunding...'
                   : 'Confirm Refund ${formatUsd(widget.amount)}',
-              color: NexusColors.infoText,
+              color: NexusColors.retailButtonBg,
               icon: CupertinoIcons.arrow_uturn_left_circle_fill,
+              isLoading: _submitting,
               onPressed: _submitting ? null : _submit,
             ),
           ],
@@ -819,14 +1061,17 @@ class _LedgerCol extends StatelessWidget {
       children: [
         Text(label, style: NexusTextStyles.caption()),
         const SizedBox(height: 2),
-        Text(
-          value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: NexusTextStyles.monoCode(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w700,
-            color: color,
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            maxLines: 1,
+            style: NexusTextStyles.monoCode(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
           ),
         ),
       ],

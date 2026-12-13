@@ -64,7 +64,9 @@ Future<void> showDemoRoleSwitcher(
   return showNexusBottomSheet<void>(
     context,
     title: 'Profile',
-    subtitle: '${effectiveRole.label} · ${effectiveRole.subtitle}',
+    subtitle: (effectiveRole == NexusRole.customer && customerCode != null)
+        ? 'Customer · $customerCode'
+        : '${effectiveRole.label} · ${effectiveRole.subtitle}',
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -140,6 +142,15 @@ Future<void> showDemoRoleSwitcher(
                           CopyableCodeBadge(rawCode: customerCode),
                       ],
                     ),
+                    if (effectiveRole == NexusRole.customer) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Tap to edit',
+                        style: NexusTextStyles.caption(
+                          color: NexusColors.textTertiary,
+                        ).copyWith(fontSize: 11.5),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -156,13 +167,14 @@ Future<void> showDemoRoleSwitcher(
             iconColor: NexusColors.dangerText,
             label: 'Sign Out',
             textColor: NexusColors.dangerText,
+            showChevron: false,
             onTap: () async {
               final rootNav = Navigator.of(context, rootNavigator: true);
               final rootOverlay =
                   rootNav.overlay ?? Overlay.maybeOf(context, rootOverlay: true);
               rootNav.pop();
-              router.go('/public/home');
               await sessionController.logout();
+              router.go('/public/home');
               if (rootOverlay != null && rootOverlay.mounted) {
                 showNexusToast(
                   rootOverlay.context,
@@ -204,7 +216,15 @@ Future<void> _showStaffProfileSheet(
               const Divider(height: 18),
               _ReadOnlyRow('Workspace', role.subtitle),
               const Divider(height: 18),
-              _ReadOnlyRow('Status', 'Active'),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text('Status', style: NexusTextStyles.caption()),
+                  ),
+                  const SizedBox(width: 8),
+                  StatusPill.forStatus('Active'),
+                ],
+              ),
             ],
           ),
         ),
@@ -341,6 +361,7 @@ class _EditCustomerProfileFormState extends State<_EditCustomerProfileForm> {
 
   Future<void> _save() async {
     if (_saving || _loading || _loadError != null || _cityCode == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final name = _nameCtrl.text.trim();
     final phone = _phoneCtrl.text.trim();
     final address = _addressCtrl.text.trim();
@@ -421,153 +442,179 @@ class _EditCustomerProfileFormState extends State<_EditCustomerProfileForm> {
 
     return PopScope(
       canPop: !_saving,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-        if (_loading)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: const LinearProgressIndicator(minHeight: 3),
-            ),
-          ),
-        if (_loadError != null) ...[
-          BentoCard(
-            padding: const EdgeInsets.all(12),
-            backgroundColor: NexusColors.warningBg,
-            borderColor: NexusColors.warningText.withValues(alpha: 0.25),
-            child: Row(
+      child: _loading
+          ? const BentoLoadingCard()
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(
-                  CupertinoIcons.exclamationmark_triangle_fill,
-                  size: 16,
-                  color: NexusColors.warningText,
+                if (_loadError != null) ...[
+                  BentoCard(
+                    padding: const EdgeInsets.all(12),
+                    backgroundColor: NexusColors.warningBg,
+                    borderColor:
+                        NexusColors.warningText.withValues(alpha: 0.25),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          CupertinoIcons.exclamationmark_triangle_fill,
+                          size: 16,
+                          color: NexusColors.warningText,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _loadError!,
+                            style: NexusTextStyles.caption(),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _loadLiveProfile,
+                          style: TextButton.styleFrom(
+                            foregroundColor: NexusColors.warningText,
+                            minimumSize: const Size(48, 36),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                BentoCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Full Name', style: NexusTextStyles.caption()),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _nameCtrl,
+                        enabled: !formDisabled,
+                        textInputAction: TextInputAction.next,
+                        decoration: const InputDecoration(hintText: 'Your name'),
+                      ),
+                      const SizedBox(height: 12),
+                      Text('Phone', style: NexusTextStyles.caption()),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _phoneCtrl,
+                        enabled: !formDisabled,
+                        keyboardType: TextInputType.phone,
+                        textInputAction: TextInputAction.next,
+                        style: NexusTextStyles.monoCode(fontSize: 14),
+                      ),
+                      const SizedBox(height: 12),
+                      Text('Email', style: NexusTextStyles.caption()),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _emailCtrl,
+                        enabled: !formDisabled,
+                        keyboardType: TextInputType.emailAddress,
+                        textInputAction: TextInputAction.next,
+                      ),
+                      const SizedBox(height: 12),
+                      Text('Territory City', style: NexusTextStyles.caption()),
+                      const SizedBox(height: 6),
+                      DropdownButtonFormField<String>(
+                        initialValue: _cities.any((c) => c.code == _cityCode)
+                            ? _cityCode
+                            : null,
+                        isExpanded: true,
+                        borderRadius: BorderRadius.circular(14),
+                        dropdownColor: NexusColors.surface,
+                        icon: const Icon(
+                          CupertinoIcons.chevron_up_chevron_down,
+                          size: 15,
+                          color: NexusColors.textSecondary,
+                        ),
+                        hint: const Text('Loading cities...'),
+                        items: [
+                          for (final city in _cities)
+                            DropdownMenuItem(
+                              value: city.code,
+                              child: Text(
+                                '${city.code} · ${city.name}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: formDisabled
+                            ? null
+                            : (val) {
+                                if (val != null) {
+                                  setState(() => _cityCode = val);
+                                }
+                              },
+                      ),
+                      const SizedBox(height: 12),
+                      Text('Address', style: NexusTextStyles.caption()),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _addressCtrl,
+                        enabled: !formDisabled,
+                        maxLines: 2,
+                        textInputAction: showCorporateFields
+                            ? TextInputAction.next
+                            : TextInputAction.done,
+                        onSubmitted: showCorporateFields ? null : (_) => _save(),
+                      ),
+                      const SizedBox(height: 12),
+                      Text('Customer Type', style: NexusTextStyles.caption()),
+                      const SizedBox(height: 6),
+                      NexusSegmentedPill<String>(
+                        values: typeOptions,
+                        selected: _customerType,
+                        accentColor: accent,
+                        labelBuilder: (v) => v,
+                        onChanged: (v) {
+                          if (!formDisabled) {
+                            setState(() => _customerType = v);
+                          }
+                        },
+                      ),
+                      if (showCorporateFields) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          'Contact Person',
+                          style: NexusTextStyles.caption(),
+                        ),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: _contactPersonCtrl,
+                          enabled: !formDisabled,
+                          textInputAction: TextInputAction.next,
+                          decoration: const InputDecoration(
+                            hintText: 'Primary contact',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text('Tax ID', style: NexusTextStyles.caption()),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: _taxIdCtrl,
+                          enabled: !formDisabled,
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => _save(),
+                          style: NexusTextStyles.monoCode(fontSize: 14),
+                          decoration: const InputDecoration(
+                            hintText: 'Optional tax ID',
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(_loadError!, style: NexusTextStyles.caption()),
-                ),
-                TextButton(
-                  onPressed: _loadLiveProfile,
-                  child: const Text('Retry'),
+                const SizedBox(height: 14),
+                NexusPrimaryButton(
+                  label: _saving ? 'Saving...' : 'Save Changes',
+                  color: accent,
+                  icon: CupertinoIcons.checkmark_alt,
+                  isLoading: _saving,
+                  onPressed: formDisabled ? null : _save,
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 10),
-        ],
-        BentoCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Full Name', style: NexusTextStyles.caption()),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _nameCtrl,
-                enabled: !formDisabled,
-                decoration: const InputDecoration(hintText: 'Your name'),
-              ),
-              const SizedBox(height: 12),
-              Text('Phone', style: NexusTextStyles.caption()),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _phoneCtrl,
-                enabled: !formDisabled,
-                keyboardType: TextInputType.phone,
-                style: NexusTextStyles.monoCode(fontSize: 14),
-              ),
-              const SizedBox(height: 12),
-              Text('Email', style: NexusTextStyles.caption()),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _emailCtrl,
-                enabled: !formDisabled,
-                keyboardType: TextInputType.emailAddress,
-              ),
-              const SizedBox(height: 12),
-              Text('Territory City', style: NexusTextStyles.caption()),
-              const SizedBox(height: 6),
-              DropdownButtonFormField<String>(
-                initialValue:
-                    _cities.any((c) => c.code == _cityCode) ? _cityCode : null,
-                isExpanded: true,
-                borderRadius: BorderRadius.circular(16),
-                dropdownColor: NexusColors.surface,
-                icon: const Icon(
-                  CupertinoIcons.chevron_up_chevron_down,
-                  size: 15,
-                  color: NexusColors.textSecondary,
-                ),
-                hint: const Text('Loading cities...'),
-                items: [
-                  for (final city in _cities)
-                    DropdownMenuItem(
-                      value: city.code,
-                      child: Text(
-                        '${city.code} · ${city.name}',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: formDisabled
-                    ? null
-                    : (val) {
-                        if (val != null) setState(() => _cityCode = val);
-                      },
-              ),
-              const SizedBox(height: 12),
-              Text('Address', style: NexusTextStyles.caption()),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _addressCtrl,
-                enabled: !formDisabled,
-                maxLines: 2,
-              ),
-              const SizedBox(height: 12),
-              Text('Customer Type', style: NexusTextStyles.caption()),
-              const SizedBox(height: 6),
-              NexusSegmentedPill<String>(
-                values: typeOptions,
-                selected: _customerType,
-                accentColor: accent,
-                labelBuilder: (v) => v,
-                onChanged: (v) {
-                  if (!formDisabled) setState(() => _customerType = v);
-                },
-              ),
-              if (showCorporateFields) ...[
-                const SizedBox(height: 12),
-                Text('Contact Person', style: NexusTextStyles.caption()),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _contactPersonCtrl,
-                  enabled: !formDisabled,
-                  decoration: const InputDecoration(hintText: 'Primary contact'),
-                ),
-                const SizedBox(height: 12),
-                Text('Tax ID', style: NexusTextStyles.caption()),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _taxIdCtrl,
-                  enabled: !formDisabled,
-                  style: NexusTextStyles.monoCode(fontSize: 14),
-                  decoration: const InputDecoration(hintText: 'Optional tax ID'),
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        NexusPrimaryButton(
-          label: _saving ? 'Saving...' : 'Save Changes',
-          color: accent,
-          icon: CupertinoIcons.checkmark_alt,
-          onPressed: formDisabled ? null : _save,
-        ),
-        ],
-      ),
     );
   }
 }
@@ -607,6 +654,7 @@ class _SheetActionRow extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.textColor = NexusColors.textPrimary,
+    this.showChevron = true,
   });
 
   final IconData icon;
@@ -614,6 +662,7 @@ class _SheetActionRow extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
   final Color textColor;
+  final bool showChevron;
 
   @override
   Widget build(BuildContext context) {
@@ -641,7 +690,7 @@ class _SheetActionRow extends StatelessWidget {
                     .copyWith(fontWeight: FontWeight.w600),
               ),
             ),
-            const BentoChevronCircle(),
+            if (showChevron) const BentoChevronCircle(),
           ],
         ),
       ),
