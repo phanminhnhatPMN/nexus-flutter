@@ -7,6 +7,7 @@ import 'package:app_nexus_service/core/widgets/bento_card.dart';
 import 'package:app_nexus_service/core/widgets/nexus_sheet_helpers.dart';
 import 'package:app_nexus_service/core/widgets/page_header.dart';
 import 'package:app_nexus_service/core/widgets/status_pill.dart';
+import 'package:app_nexus_service/features/shared/order_detail_sheet.dart';
 import 'package:app_nexus_service/features/shared/workflow_evidence_widgets.dart';
 
 /// Tech-Lead Installation Acceptance & Activation Queue (`InstallationSubmitted` -> `Connected`).
@@ -18,6 +19,8 @@ class TechLeadActivateScreen extends StatefulWidget {
 }
 
 class _TechLeadActivateScreenState extends State<TechLeadActivateScreen> {
+  final _searchController = TextEditingController();
+  String _query = '';
   List<OrderWorkflowModel> _orders = const [];
   Map<String, String> _cityNames = const {};
   bool _loading = true;
@@ -26,6 +29,12 @@ class _TechLeadActivateScreenState extends State<TechLeadActivateScreen> {
   int? _lastDataVersion;
   String? _lastUsername;
   bool _scheduledLoad = false;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {
@@ -40,13 +49,16 @@ class _TechLeadActivateScreenState extends State<TechLeadActivateScreen> {
       _loadSeq++;
       if (_orders.isNotEmpty ||
           _cityNames.isNotEmpty ||
+          _query.isNotEmpty ||
           _loading ||
           _error != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
+          _searchController.clear();
           setState(() {
             _orders = const [];
             _cityNames = const {};
+            _query = '';
             _loading = false;
             _error = null;
           });
@@ -65,9 +77,11 @@ class _TechLeadActivateScreenState extends State<TechLeadActivateScreen> {
           _scheduledLoad = false;
           if (!mounted) return;
           if (userChanged) {
+            _searchController.clear();
             setState(() {
               _orders = const [];
               _cityNames = const {};
+              _query = '';
               _loading = true;
               _error = null;
             });
@@ -80,7 +94,7 @@ class _TechLeadActivateScreenState extends State<TechLeadActivateScreen> {
 
   String _resolveCityName(String cityCode) {
     final liveName = _cityNames[cityCode];
-    if (liveName != null && liveName.isNotEmpty) return liveName;
+    if (liveName != null && liveName.isNotEmpty) return '$liveName ($cityCode)';
     return 'City $cityCode';
   }
 
@@ -125,50 +139,38 @@ class _TechLeadActivateScreenState extends State<TechLeadActivateScreen> {
     }
   }
 
-  void _openApproveSheet(OrderWorkflowModel order) {
+  void _openHistory(OrderWorkflowModel order) {
+    showOrderDetailSheet(
+      context,
+      order.order,
+      fetchLiveDetail: true,
+      hidePricing: true,
+    );
+  }
+
+  void _openReviewSheet(
+    OrderWorkflowModel order, {
+    required String initialDecision,
+  }) {
     final rootOverlay = Overlay.maybeOf(context, rootOverlay: true);
     showNexusBottomSheet<void>(
       context,
-      title: 'Approve & Activate',
+      title: 'Review Installation',
       subtitle: '${order.code} · ${order.customerName}',
-      child: _ApproveActivateSheet(
+      child: _InstallationReviewSheet(
         order: order,
         cityName: _resolveCityName(order.cityCode),
-        onSubmit: (controller, reviewNote) async {
-          final updated = await controller.repository.reviewInstallationReport(
-            order.code,
-            decision: 'Approved',
-            reviewNote: reviewNote.isEmpty ? null : reviewNote,
-          );
-          controller.notifyDataChanged();
-          final accountId = updated.accountId ?? '';
-          if (mounted) {
+        initialDecision: initialDecision,
+        onReviewed: (decision, updated) {
+          if (!mounted) return;
+          if (decision == 'Approved') {
+            final accountId = updated.accountId ?? '';
             showNexusToast(
               context,
               'Activated ${order.code} · Account ${accountId.isNotEmpty ? formatAccountId(accountId) : 'issued'}',
               rootOverlay: rootOverlay,
             );
-          }
-        },
-      ),
-    );
-  }
-
-  void _openReworkSheet(OrderWorkflowModel order) {
-    final rootOverlay = Overlay.maybeOf(context, rootOverlay: true);
-    showNexusBottomSheet<void>(
-      context,
-      title: 'Request Rework',
-      subtitle: '${order.code} · ${order.customerName}',
-      child: _ReworkReasonSheet(
-        onSubmit: (controller, reason) async {
-          await controller.repository.reviewInstallationReport(
-            order.code,
-            decision: 'RejectedForRework',
-            reviewNote: reason,
-          );
-          controller.notifyDataChanged();
-          if (mounted) {
+          } else {
             showNexusToast(
               context,
               'Returned ${order.code} to Technical for rework',
@@ -183,6 +185,16 @@ class _TechLeadActivateScreenState extends State<TechLeadActivateScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final needle = _query.trim().toLowerCase();
+    final filtered = needle.isEmpty
+        ? _orders
+        : _orders.where((o) {
+            return o.code.toLowerCase().contains(needle) ||
+                o.customerName.toLowerCase().contains(needle) ||
+                o.address.toLowerCase().contains(needle) ||
+                o.planName.toLowerCase().contains(needle);
+          }).toList();
+
     return WorkflowRefreshScrollBody(
       onRefresh: _loadQueue,
       accentColor: NexusColors.techLeadAccent,
@@ -192,6 +204,42 @@ class _TechLeadActivateScreenState extends State<TechLeadActivateScreen> {
           subtitle: 'Inspect Handover & Issue Account ID',
           role: NexusRole.techLead,
         ),
+        if (!_loading && _error == null && _orders.isNotEmpty) ...[
+          BentoCard(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+            child: TextField(
+              controller: _searchController,
+              maxLength: 120,
+              textInputAction: TextInputAction.search,
+              onChanged: (value) => setState(() => _query = value),
+              onSubmitted: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+              decoration: InputDecoration(
+                filled: false,
+                fillColor: Colors.transparent,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                counterText: '',
+                contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                hintText: 'Search order, customer, address, plan...',
+                prefixIcon: const Icon(CupertinoIcons.search, size: 18),
+                suffixIcon: _query.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(
+                          CupertinoIcons.clear_circled_solid,
+                          size: 18,
+                        ),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _query = '');
+                        },
+                      )
+                    : null,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         if (_loading)
           const BentoLoadingCard()
         else if (_error != null)
@@ -209,13 +257,35 @@ class _TechLeadActivateScreenState extends State<TechLeadActivateScreen> {
             subtitle:
                 'Completed field handovers appear here for final verification.',
           )
+        else if (filtered.isEmpty)
+          BentoEmptyCard(
+            icon: CupertinoIcons.search,
+            iconColor: NexusColors.techLeadAccent,
+            iconBackground: NexusColors.techLeadAccent.withValues(alpha: 0.12),
+            title: 'No matching activations',
+            subtitle: 'No pending activations match "${_query.trim()}".',
+            action: NexusSecondaryButton(
+              label: 'Clear Search',
+              compact: true,
+              foregroundColor: NexusColors.techLeadAccent,
+              onPressed: () {
+                _searchController.clear();
+                setState(() => _query = '');
+              },
+            ),
+          )
         else
-          for (final order in _orders) ...[
+          for (final order in filtered) ...[
             _ActivateOrderCard(
               order: order,
               cityName: _resolveCityName(order.cityCode),
-              onApprove: () => _openApproveSheet(order),
-              onRework: () => _openReworkSheet(order),
+              onApprove: () =>
+                  _openReviewSheet(order, initialDecision: 'Approved'),
+              onRework: () => _openReviewSheet(
+                order,
+                initialDecision: 'RejectedForRework',
+              ),
+              onViewHistory: () => _openHistory(order),
             ),
             const SizedBox(height: 12),
           ],
@@ -230,16 +300,24 @@ class _ActivateOrderCard extends StatelessWidget {
     required this.cityName,
     required this.onApprove,
     required this.onRework,
+    required this.onViewHistory,
   });
 
   final OrderWorkflowModel order;
   final String cityName;
   final VoidCallback onApprove;
   final VoidCallback onRework;
+  final VoidCallback onViewHistory;
 
   @override
   Widget build(BuildContext context) {
     final install = order.latestInstallation;
+    final serial = (install?.serialNumber ?? '').trim();
+    final equipSummary = install == null
+        ? null
+        : (install.assignedProductName != null
+            ? '${install.assignedProductName} (×${install.equipmentQuantity})${serial.isNotEmpty ? ' · S/N $serial' : ''}'
+            : (serial.isNotEmpty ? 'S/N $serial' : null));
 
     return BentoCard(
       onTap: onApprove,
@@ -347,7 +425,7 @@ class _ActivateOrderCard extends StatelessWidget {
                       ),
                     ],
                   ),
-                  if (install.assignedProductName != null) ...[
+                  if (equipSummary != null) ...[
                     const SizedBox(height: 6),
                     Row(
                       children: [
@@ -359,7 +437,7 @@ class _ActivateOrderCard extends StatelessWidget {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            '${install.assignedProductName} (×${install.equipmentQuantity})',
+                            equipSummary,
                             style: NexusTextStyles.caption(
                               color: NexusColors.textPrimary,
                             ).copyWith(fontWeight: FontWeight.w600),
@@ -400,33 +478,50 @@ class _ActivateOrderCard extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          NexusSecondaryButton(
+            label: 'View History',
+            compact: true,
+            foregroundColor: NexusColors.techLeadAccent,
+            icon: CupertinoIcons.clock,
+            onPressed: onViewHistory,
+          ),
         ],
       ),
     );
   }
 }
 
-class _ApproveActivateSheet extends StatefulWidget {
-  const _ApproveActivateSheet({
+class _InstallationReviewSheet extends StatefulWidget {
+  const _InstallationReviewSheet({
     required this.order,
     required this.cityName,
-    required this.onSubmit,
+    required this.initialDecision,
+    required this.onReviewed,
   });
 
   final OrderWorkflowModel order;
   final String cityName;
-  final Future<void> Function(
-    NexusSessionController controller,
-    String reviewNote,
-  ) onSubmit;
+  final String initialDecision; // Approved | RejectedForRework
+  final void Function(String decision, OrderWorkflowModel updated) onReviewed;
 
   @override
-  State<_ApproveActivateSheet> createState() => _ApproveActivateSheetState();
+  State<_InstallationReviewSheet> createState() =>
+      _InstallationReviewSheetState();
 }
 
-class _ApproveActivateSheetState extends State<_ApproveActivateSheet> {
+class _InstallationReviewSheetState extends State<_InstallationReviewSheet> {
+  late String _decision;
   final _noteController = TextEditingController();
   bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _decision = widget.initialDecision == 'RejectedForRework'
+        ? 'RejectedForRework'
+        : 'Approved';
+  }
 
   @override
   void dispose() {
@@ -437,11 +532,28 @@ class _ApproveActivateSheetState extends State<_ApproveActivateSheet> {
   Future<void> _submit() async {
     if (_submitting) return;
     FocusManager.instance.primaryFocus?.unfocus();
+    final note = _noteController.text.trim();
+    if (_decision == 'RejectedForRework' && note.isEmpty) {
+      showNexusToast(
+        context,
+        'Enter rework instructions before returning this installation.',
+        isError: true,
+      );
+      return;
+    }
+
     final controller = NexusScope.read(context);
     setState(() => _submitting = true);
     try {
-      await widget.onSubmit(controller, _noteController.text.trim());
-      if (mounted) Navigator.of(context).pop();
+      final updated = await controller.repository.reviewInstallationReport(
+        widget.order.code,
+        decision: _decision,
+        reviewNote: note.isEmpty ? null : note,
+      );
+      controller.notifyDataChanged();
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      widget.onReviewed(_decision, updated);
     } catch (e) {
       if (mounted) {
         showNexusToast(context, friendlyWorkflowError(e), isError: true);
@@ -455,6 +567,13 @@ class _ApproveActivateSheetState extends State<_ApproveActivateSheet> {
   Widget build(BuildContext context) {
     final install = widget.order.latestInstallation;
     final hasEquipment = install?.assignedProductName != null;
+    final serial = (install?.serialNumber ?? '').trim();
+    final portCode = (install?.portOrLineCode ?? '').trim();
+    final customerLabel = widget.order.customerPhone.trim().isNotEmpty
+        ? '${widget.order.customerName} (${widget.order.customerPhone.trim()})'
+        : widget.order.customerName;
+    final handoverPassed =
+        install != null && install.signalTestPassed && install.customerAccepted;
 
     return PopScope(
       canPop: !_submitting,
@@ -471,32 +590,79 @@ class _ApproveActivateSheetState extends State<_ApproveActivateSheet> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Activation & Stock Summary',
-                  style: NexusTextStyles.cardTitle(),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'SUBSCRIBER & ORDER CONTEXT',
+                        style: NexusTextStyles.eyebrow(),
+                      ),
+                    ),
+                    if (install != null) ...[
+                      const SizedBox(width: 8),
+                      StatusPill(
+                        label: install.customerAccepted
+                            ? 'Customer Accepted'
+                            : 'Pending Acceptance',
+                        textColor: install.customerAccepted
+                            ? NexusColors.successText
+                            : NexusColors.warningText,
+                        backgroundColor: install.customerAccepted
+                            ? NexusColors.successBg
+                            : NexusColors.warningBg,
+                        showDot: true,
+                      ),
+                    ],
+                  ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
+                _DetailLine('Customer', customerLabel),
+                const SizedBox(height: 6),
                 _DetailLine(
                   'Plan',
-                  '${widget.order.planName} (${widget.order.connectionCount}L)',
+                  '${widget.order.planName} × ${formatLineCount(widget.order.connectionCount)}',
                 ),
                 const SizedBox(height: 6),
-                _DetailLine('City', widget.cityName),
-                if (hasEquipment) ...[
+                _DetailLine(
+                  'Address',
+                  '${widget.order.address} · ${widget.cityName}',
+                ),
+                if (install != null) ...[
                   const SizedBox(height: 6),
                   _DetailLine(
-                    'Stock Deduction',
-                    '${install!.assignedProductName} (−${install.equipmentQuantity})',
+                    'Installed By',
+                    install.installedBy.trim().isNotEmpty
+                        ? install.installedBy.trim()
+                        : 'Technical',
                   ),
-                  if (install.serialNumber != null &&
-                      install.serialNumber!.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    _DetailLine('Serial', install.serialNumber!, isMono: true),
-                  ],
-                ] else ...[
                   const SizedBox(height: 6),
-                  const _DetailLine('Stock Deduction', 'No hardware deduction'),
+                  _DetailLine(
+                    'Installed At',
+                    formatLocalTimestamp(install.installedAt),
+                  ),
+                  const SizedBox(height: 6),
+                  _DetailLine(
+                    'Representative',
+                    install.customerRepresentative.trim().isNotEmpty
+                        ? install.customerRepresentative.trim()
+                        : '—',
+                  ),
                 ],
+                const SizedBox(height: 10),
+                NexusSecondaryButton(
+                  label: 'View History',
+                  compact: true,
+                  foregroundColor: NexusColors.techLeadAccent,
+                  icon: CupertinoIcons.clock,
+                  onPressed: _submitting
+                      ? null
+                      : () => showOrderDetailSheet(
+                            context,
+                            widget.order.order,
+                            fetchLiveDetail: true,
+                            hidePricing: true,
+                          ),
+                ),
               ],
             ),
           ),
@@ -507,83 +673,168 @@ class _ApproveActivateSheetState extends State<_ApproveActivateSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Handover & Evidence',
-                    style: NexusTextStyles.cardTitle(),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Equipment & Handover',
+                          style: NexusTextStyles.cardTitle(),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      StatusPill(
+                        label: handoverPassed ? 'Handover Passed' : 'Check Failed',
+                        textColor: handoverPassed
+                            ? NexusColors.successText
+                            : NexusColors.dangerText,
+                        backgroundColor: handoverPassed
+                            ? NexusColors.successBg
+                            : NexusColors.dangerBg,
+                        showDot: true,
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 8),
-                  if (install.portOrLineCode != null &&
-                      install.portOrLineCode!.isNotEmpty) ...[
-                    _DetailLine(
-                      'Port / Line',
-                      install.portOrLineCode!,
-                      isMono: true,
-                    ),
-                    const SizedBox(height: 6),
-                  ],
+                  _DetailLine(
+                    'Stock Deduction',
+                    hasEquipment
+                        ? '${install.assignedProductName} (−${install.equipmentQuantity})'
+                        : 'No hardware deduction',
+                  ),
+                  const SizedBox(height: 6),
+                  _DetailLine(
+                    'S/N',
+                    serial.isNotEmpty ? serial : '—',
+                    isMono: serial.isNotEmpty,
+                  ),
+                  const SizedBox(height: 6),
+                  _DetailLine(
+                    'Port / Line',
+                    portCode.isNotEmpty ? portCode : '—',
+                    isMono: portCode.isNotEmpty,
+                  ),
+                  const SizedBox(height: 6),
                   _DetailLine(
                     'Signal Test',
                     '${install.signalTestPassed ? 'Pass' : 'Fail'}${install.measuredSpeedKbps != null ? ' · ${install.measuredSpeedKbps} Kbps' : ''}',
                   ),
-                  if (install.signalNote.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(install.signalNote, style: NexusTextStyles.caption()),
-                  ],
-                  const SizedBox(height: 6),
-                  _DetailLine('Representative', install.customerRepresentative),
-                  if (install.handoverNote.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(install.handoverNote, style: NexusTextStyles.caption()),
-                  ],
-                  if (install.materials.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    Text(
-                      'Delivered Materials',
-                      style: NexusTextStyles.caption(),
-                    ),
+                  if (install.signalNote.trim().isNotEmpty) ...[
                     const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final m in install.materials)
-                          StatusPill(
-                            label:
-                                '${m.itemName} · ${formatQuantity(m.quantity)} ${m.unit}',
-                            textColor: NexusColors.textPrimary,
-                            backgroundColor: NexusColors.surfaceMuted,
-                          ),
-                      ],
-                    ),
+                    _DetailLine('Signal Note', install.signalNote.trim()),
                   ],
-                  if (install.attachmentDocumentId != null) ...[
-                    const SizedBox(height: 12),
-                    AuthenticatedEvidenceImage(
-                      documentId: install.attachmentDocumentId!,
-                      fileName: install.attachmentFileName,
-                      height: 150,
-                      label: 'Handover Photo',
-                    ),
+                  if (install.handoverNote.trim().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    _DetailLine('Handover Note', install.handoverNote.trim()),
                   ],
                 ],
               ),
             ),
             const SizedBox(height: 12),
+            BentoCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Delivered Materials',
+                    style: NexusTextStyles.cardTitle(),
+                  ),
+                  const SizedBox(height: 8),
+                  if (install.materials.isNotEmpty) ...[
+                    for (var i = 0; i < install.materials.length; i++) ...[
+                      _DeliveredMaterialRow(item: install.materials[i]),
+                      if (i != install.materials.length - 1)
+                        const SizedBox(height: 6),
+                    ],
+                  ] else
+                    Text(
+                      'No extra materials delivered.',
+                      style: NexusTextStyles.caption(),
+                    ),
+                  const Divider(height: 20),
+                  Text('Handover Evidence', style: NexusTextStyles.cardTitle()),
+                  const SizedBox(height: 8),
+                  if (install.attachmentDocumentId != null)
+                    AuthenticatedEvidenceImage(
+                      documentId: install.attachmentDocumentId!,
+                      fileName: install.attachmentFileName,
+                      height: 150,
+                      label: 'Handover Photo',
+                    )
+                  else
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: NexusColors.surfaceMuted,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            CupertinoIcons.photo,
+                            size: 16,
+                            color: NexusColors.textTertiary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'No handover photo or attachment uploaded.',
+                              style: NexusTextStyles.caption(),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
           ],
+          NexusSegmentedPill<String>(
+            values: const ['Approved', 'RejectedForRework'],
+            selected: _decision,
+            accentColor: _decision == 'Approved'
+                ? NexusColors.techLeadAccent
+                : NexusColors.dangerText,
+            labelBuilder: (v) =>
+                v == 'Approved' ? 'Approve & Activate' : 'Return for Rework',
+            onChanged: (v) {
+              if (_submitting || v == _decision) return;
+              setState(() => _decision = v);
+            },
+          ),
+          const SizedBox(height: 12),
           BentoCard(
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Review Note (Optional)', style: NexusTextStyles.caption()),
+                Text(
+                  _decision == 'Approved'
+                      ? 'Activation Note (Optional)'
+                      : 'Rework Instructions (Required)',
+                  style: NexusTextStyles.caption(
+                    color: _decision == 'Approved'
+                        ? NexusColors.textSecondary
+                        : NexusColors.dangerText,
+                  ),
+                ),
                 const SizedBox(height: 6),
                 TextField(
                   controller: _noteController,
                   enabled: !_submitting,
+                  maxLength: 1000,
                   textInputAction: TextInputAction.done,
-                  maxLines: 2,
-                  decoration: const InputDecoration(
-                    hintText: 'Activation remarks or handover confirmation...',
+                  maxLines: _decision == 'Approved' ? 2 : 3,
+                  decoration: InputDecoration(
+                    counterText: '',
+                    hintText: _decision == 'Approved'
+                        ? 'Activation remarks or handover confirmation...'
+                        : 'Explain what needs rework (signal level, cabling, serial mismatch)...',
                   ),
                 ),
               ],
@@ -591,10 +842,16 @@ class _ApproveActivateSheetState extends State<_ApproveActivateSheet> {
           ),
           const SizedBox(height: 14),
           NexusPrimaryButton(
-            label: 'Confirm & Issue Account ID',
+            label: _decision == 'Approved'
+                ? 'Confirm & Issue Account ID'
+                : 'Send Back for Rework',
             isLoading: _submitting,
-            color: NexusColors.techLeadAccent,
-            icon: CupertinoIcons.bolt_fill,
+            color: _decision == 'Approved'
+                ? NexusColors.techLeadAccent
+                : NexusColors.dangerText,
+            icon: _decision == 'Approved'
+                ? CupertinoIcons.bolt_fill
+                : CupertinoIcons.arrow_uturn_left_circle_fill,
             onPressed: _submitting ? null : _submit,
           ),
         ],
@@ -603,76 +860,50 @@ class _ApproveActivateSheetState extends State<_ApproveActivateSheet> {
   }
 }
 
-class _ReworkReasonSheet extends StatefulWidget {
-  const _ReworkReasonSheet({required this.onSubmit});
+class _DeliveredMaterialRow extends StatelessWidget {
+  const _DeliveredMaterialRow({required this.item});
 
-  final Future<void> Function(
-    NexusSessionController controller,
-    String reason,
-  ) onSubmit;
-
-  @override
-  State<_ReworkReasonSheet> createState() => _ReworkReasonSheetState();
-}
-
-class _ReworkReasonSheetState extends State<_ReworkReasonSheet> {
-  final _controller = TextEditingController();
-  bool _submitting = false;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    if (_submitting) return;
-    FocusManager.instance.primaryFocus?.unfocus();
-    final reason = _controller.text.trim();
-    if (reason.isEmpty) {
-      showNexusToast(context, 'Enter a rework reason.', isError: true);
-      return;
-    }
-    final controller = NexusScope.read(context);
-    setState(() => _submitting = true);
-    try {
-      await widget.onSubmit(controller, reason);
-      if (mounted) Navigator.of(context).pop();
-    } catch (e) {
-      if (mounted) {
-        showNexusToast(context, friendlyWorkflowError(e), isError: true);
-      }
-    } finally {
-      if (mounted) setState(() => _submitting = false);
-    }
-  }
+  final InstallationMaterialItemModel item;
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: !_submitting,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    final sanitizedNote = stripPricingFromNote(item.note ?? '');
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: NexusColors.surfaceMuted,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          BentoCard(
-            padding: const EdgeInsets.all(14),
-            child: TextField(
-              controller: _controller,
-              enabled: !_submitting,
-              textInputAction: TextInputAction.done,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                hintText:
-                    'Explain what needs rework (signal level, cabling, serial mismatch)...',
-              ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.itemName,
+                  style: NexusTextStyles.bodyMedium(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (sanitizedNote.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    sanitizedNote,
+                    style: NexusTextStyles.caption(),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
             ),
           ),
-          const SizedBox(height: 14),
-          NexusPrimaryButton(
-            label: 'Send Back for Rework',
-            isLoading: _submitting,
-            color: NexusColors.dangerText,
-            onPressed: _submitting ? null : _submit,
+          const SizedBox(width: 8),
+          StatusPill(
+            label: '${formatQuantity(item.quantity)} ${item.unit}',
+            textColor: NexusColors.textPrimary,
+            backgroundColor: NexusColors.surface,
           ),
         ],
       ),

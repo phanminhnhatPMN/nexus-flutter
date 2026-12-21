@@ -133,8 +133,6 @@ class NexusApiClient {
     final lower = path.toLowerCase();
     return lower == '/login' ||
         lower.endsWith('/login') ||
-        lower == '/register' ||
-        lower.endsWith('/register') ||
         lower == '/logout' ||
         lower.endsWith('/logout');
   }
@@ -269,6 +267,8 @@ class NexusApiClient {
   Future<dynamic> postJson(
     String path, {
     Object? data,
+    int? loopbackPort,
+    Duration? receiveTimeout,
     Map<String, dynamic>? queryParameters,
   }) {
     if (_isAuthSessionTransitionPath(path)) {
@@ -281,8 +281,11 @@ class NexusApiClient {
         data: data,
         queryParameters: _cleanQuery(queryParameters),
         options: Options(
+          receiveTimeout: receiveTimeout,
           extra: {'sessionEpoch': _sessionEpoch},
           headers: {
+            // The API uses the loopback origin for both PayPal return URLs.
+            if (loopbackPort != null) 'Origin': 'http://127.0.0.1:$loopbackPort',
             'X-CSRF-Token': token,
             if (data != null) 'Content-Type': 'application/json',
           },
@@ -300,6 +303,29 @@ class NexusApiClient {
     return _withCsrfRetry(() async {
       final token = await ensureCsrfToken();
       final response = await _dio.put<dynamic>(
+        path,
+        data: data,
+        queryParameters: _cleanQuery(queryParameters),
+        options: Options(
+          extra: {'sessionEpoch': _sessionEpoch},
+          headers: {
+            'X-CSRF-Token': token,
+            if (data != null) 'Content-Type': 'application/json',
+          },
+        ),
+      );
+      return response.data;
+    });
+  }
+
+  Future<dynamic> deleteJson(
+    String path, {
+    Object? data,
+    Map<String, dynamic>? queryParameters,
+  }) {
+    return _withCsrfRetry(() async {
+      final token = await ensureCsrfToken();
+      final response = await _dio.delete<dynamic>(
         path,
         data: data,
         queryParameters: _cleanQuery(queryParameters),
@@ -406,8 +432,6 @@ class NexusApiClient {
     final reqPath = e.requestOptions.path.toLowerCase();
     final isAuthEndpoint = reqPath == '/login' ||
         reqPath.endsWith('/login') ||
-        reqPath == '/register' ||
-        reqPath.endsWith('/register') ||
         reqPath == '/logout' ||
         reqPath.endsWith('/logout') ||
         reqPath == '/session' ||

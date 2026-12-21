@@ -107,6 +107,8 @@ class _NexusAppState extends State<NexusApp> with WidgetsBindingObserver {
         tokenListenable: NexusPushService.instance.tokenNotifier,
       );
       _controller.onBeforeLogout = _pushTokenCoordinator!.unregisterCurrent;
+      _controller.onAfterPasswordChanged =
+          _pushTokenCoordinator!.forceReregister;
       _pushTokenCoordinator!.syncSession(_controller.session);
       _router.routerDelegate.addListener(_handleRouterForPush);
       WidgetsBinding.instance.addPostFrameCallback((_) => _handleRouterForPush());
@@ -200,6 +202,7 @@ class _NexusAppState extends State<NexusApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _controller.removeListener(_onSessionChanged);
     _controller.onBeforeLogout = null;
+    _controller.onAfterPasswordChanged = null;
     _pushTokenCoordinator?.dispose();
     if (widget.enablePushNotifications) {
       _router.routerDelegate.removeListener(_handleRouterForPush);

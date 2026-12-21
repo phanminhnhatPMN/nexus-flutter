@@ -318,6 +318,7 @@ class _BillingConfirmationsScreenState
                     wf.order,
                     detail: null,
                     fetchLiveDetail: false,
+                    hideEmptyTimeline: true,
                     onUpdated: _onMutated,
                   ),
                   onConfirm: () =>
@@ -333,6 +334,7 @@ class _BillingConfirmationsScreenState
                     wf.order,
                     detail: null,
                     fetchLiveDetail: false,
+                    hideEmptyTimeline: true,
                     onUpdated: _onMutated,
                   ),
                   onConfirmZeroOrSubmitted: () => _showConfirmActionSheet(
@@ -434,9 +436,30 @@ class _ConfirmWorkflowActionSheetState
                 const Divider(height: 18),
                 _BreakdownLine('Order Code', wf.code),
                 _BreakdownLine('Customer', wf.customerName),
+                _BreakdownLine(
+                  'Plan',
+                  '${wf.planName} · ${formatLineCount(wf.connectionCount)}',
+                ),
+                if (widget.isFinal) ...[
+                  _BreakdownLine(
+                    'Subtotal',
+                    formatUsd(wf.additionalChargeSubtotal),
+                  ),
+                  _BreakdownLine(
+                    'Service Tax (12.24%)',
+                    formatUsd(wf.additionalChargeTax),
+                  ),
+                ],
                 if (pending != null) ...[
                   _BreakdownLine('Method', friendlyMethodLabel(pending.method)),
                   _BreakdownLine('Reference', pending.reference),
+                  _BreakdownLine('Submitted By', pending.submittedBy),
+                  _BreakdownLine(
+                    'Submitted At',
+                    formatLocalTimestamp(pending.submittedAt),
+                  ),
+                  if (pending.note.trim().isNotEmpty)
+                    _BreakdownLine('Note', pending.note.trim()),
                 ],
                 const SizedBox(height: 10),
                 Container(
@@ -714,7 +737,6 @@ class _CollectAndConfirmSheetState extends State<_CollectAndConfirmSheet> {
   static const _methods = [
     ('Cash', 'Cash'),
     ('BankTransfer', 'Bank Transfer'),
-    ('Card', 'Card'),
     ('Cheque', 'Cheque'),
   ];
 
@@ -722,7 +744,7 @@ class _CollectAndConfirmSheetState extends State<_CollectAndConfirmSheet> {
   late final TextEditingController _refCtrl;
   final _noteCtrl =
       TextEditingController(text: 'Collected and confirmed at Billing Office');
-  final String _operationId = generateOperationId('ADJ');
+  String _operationId = generateOperationId('ADJ');
 
   late final double _amount;
   String _method = 'Cash';
@@ -734,6 +756,12 @@ class _CollectAndConfirmSheetState extends State<_CollectAndConfirmSheet> {
     super.initState();
     _amount = roundUsd(widget.wf.additionalChargeRemaining);
     _refCtrl = TextEditingController(text: 'ADJ-${widget.wf.code}');
+  }
+
+  void _refreshOperationId() {
+    if (!_stage2Submitted) {
+      _operationId = generateOperationId('ADJ');
+    }
   }
 
   @override
@@ -850,23 +878,11 @@ class _CollectAndConfirmSheetState extends State<_CollectAndConfirmSheet> {
                   children: [
                     Text('Payment Method', style: NexusTextStyles.caption()),
                     const SizedBox(height: 8),
-                    Column(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
-                        Row(
-                          children: [
-                            Expanded(child: _buildMethodChip(_methods[0])),
-                            const SizedBox(width: 8),
-                            Expanded(child: _buildMethodChip(_methods[1])),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            Expanded(child: _buildMethodChip(_methods[2])),
-                            const SizedBox(width: 8),
-                            Expanded(child: _buildMethodChip(_methods[3])),
-                          ],
-                        ),
+                        for (final m in _methods) _buildMethodChip(m),
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -877,6 +893,7 @@ class _CollectAndConfirmSheetState extends State<_CollectAndConfirmSheet> {
                       enabled: !_submitting,
                       maxLength: 100,
                       textInputAction: TextInputAction.next,
+                      onChanged: (_) => _refreshOperationId(),
                       decoration: InputDecoration(
                         hintText: 'ADJ-${wf.code}',
                         counterText: '',
@@ -896,6 +913,7 @@ class _CollectAndConfirmSheetState extends State<_CollectAndConfirmSheet> {
                       enabled: !_submitting,
                       maxLength: 500,
                       textInputAction: TextInputAction.done,
+                      onChanged: (_) => _refreshOperationId(),
                       decoration: const InputDecoration(
                         hintText: 'Billing office receipt note',
                         counterText: '',
@@ -926,15 +944,7 @@ class _CollectAndConfirmSheetState extends State<_CollectAndConfirmSheet> {
   Widget _buildMethodChip((String, String) method) {
     final selected = _method == method.$1;
     return ChoiceChip(
-      label: SizedBox(
-        width: double.infinity,
-        child: Center(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(method.$2),
-          ),
-        ),
-      ),
+      label: Text(method.$2),
       selected: selected,
       showCheckmark: false,
       shape: const StadiumBorder(),
@@ -952,6 +962,7 @@ class _CollectAndConfirmSheetState extends State<_CollectAndConfirmSheet> {
           ? null
           : (_) {
               HapticFeedback.selectionClick();
+              _refreshOperationId();
               setState(() => _method = method.$1);
             },
     );
@@ -1034,33 +1045,56 @@ class _InitialDepositCard extends StatelessWidget {
                 ],
               ),
             ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: NexusPrimaryButton(
+                    label: busy ? 'Working...' : 'Confirm Deposit',
+                    compact: true,
+                    color: NexusColors.billingAccent,
+                    icon: CupertinoIcons.checkmark_alt,
+                    onPressed: busy ? null : onConfirm,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 2,
+                  child: NexusSecondaryButton(
+                    label: 'Reject',
+                    compact: true,
+                    icon: CupertinoIcons.xmark,
+                    foregroundColor: NexusColors.dangerText,
+                    onPressed: busy ? null : onReject,
+                  ),
+                ),
+              ],
+            ),
+          ] else ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: NexusColors.warningBg,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                'Awaiting deposit receipt submission from Retail.',
+                style: NexusTextStyles.caption(color: NexusColors.warningText)
+                    .copyWith(fontWeight: FontWeight.w600),
+              ),
+            ),
+            const SizedBox(height: 10),
+            const NexusPrimaryButton(
+              label: 'Confirm Deposit',
+              compact: true,
+              color: NexusColors.billingAccent,
+              icon: CupertinoIcons.checkmark_alt,
+              onPressed: null,
+            ),
           ],
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: NexusPrimaryButton(
-                  label: busy ? 'Working...' : 'Confirm Deposit',
-                  compact: true,
-                  color: NexusColors.billingAccent,
-                  icon: CupertinoIcons.checkmark_alt,
-                  onPressed: busy ? null : onConfirm,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                flex: 2,
-                child: NexusSecondaryButton(
-                  label: 'Reject',
-                  compact: true,
-                  icon: CupertinoIcons.xmark,
-                  foregroundColor: NexusColors.dangerText,
-                  onPressed: busy ? null : onReject,
-                ),
-              ),
-            ],
-          ),
         ],
       ),
     );

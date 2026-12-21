@@ -8,7 +8,7 @@ import 'package:app_nexus_service/core/theme/nexus_theme.dart';
 import 'package:app_nexus_service/core/widgets/nexus_brand_mark.dart';
 
 /// Animated launch splash screen showcasing the Option B ("Nexus Titanium") logo
-/// before smoothly fading into the Public Home screen.
+/// before smoothly fading into the restored workspace or Sign In screen.
 class NexusSplashScreen extends StatefulWidget {
   const NexusSplashScreen({super.key});
 
@@ -156,11 +156,7 @@ class _NexusSplashScreenState extends State<NexusSplashScreen>
       return;
     }
 
-    if (pending != null && requiredRoleForPath(pending) != null) {
-      context.go('/auth/login');
-      return;
-    }
-    context.go('/public/home');
+    context.go('/auth/login');
   }
 
   @override

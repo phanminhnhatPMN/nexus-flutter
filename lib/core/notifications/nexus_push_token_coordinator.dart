@@ -88,6 +88,25 @@ class NexusPushTokenCoordinator {
     });
   }
 
+  /// Clears cached registration state and forces re-registration of the active
+  /// device token (e.g., after a server-side password change wipes all tokens).
+  Future<void> forceReregister(SessionState session) {
+    if (_disposed) return Future<void>.value();
+    _lastRegisteredKey = null;
+    _lastRegisteredToken = null;
+    if (_inFlightKey != null) {
+      return _syncQueue.then((_) async {
+        if (_disposed) return;
+        _lastRegisteredKey = null;
+        _lastRegisteredToken = null;
+        syncSession(session);
+        await _syncQueue;
+      });
+    }
+    syncSession(session);
+    return _syncQueue;
+  }
+
   /// Best-effort pre-logout cleanup so signed-out or switched accounts stop
   /// receiving private notifications on this device.
   Future<void> unregisterCurrent() {

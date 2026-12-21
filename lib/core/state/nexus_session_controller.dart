@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:app_nexus_service/core/network/secure_cookie_storage.dart';
 import 'package:flutter/widgets.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/data/nexus_repository.dart';
@@ -10,10 +11,14 @@ class NexusSessionController extends ChangeNotifier {
     required this.repository,
     SessionState? initialSession,
     this.onBeforeLogout,
+    this.onAfterPasswordChanged,
   }) : _session = initialSession ?? SessionState.anonymous;
 
   final NexusRepository repository;
+  // Separate namespace so cookie refreshes do not discard an approved order.
+  final pendingPayPal = SecureCookieStorage(keyPrefix: 'nexus_paypal_v1_');
   Future<void> Function()? onBeforeLogout;
+  Future<void> Function(SessionState session)? onAfterPasswordChanged;
   SessionState _session;
   bool _busy = false;
   bool _restoringSession = false;
@@ -22,6 +27,7 @@ class NexusSessionController extends ChangeNotifier {
   int _authEpoch = 0;
   bool _disposed = false;
   String? _pendingDeepLink;
+  String? _customerAccountStatus;
 
   SessionState get session => _session;
   NexusRole get role => _session.nexusRole;
@@ -31,6 +37,39 @@ class NexusSessionController extends ChangeNotifier {
   bool get isAwaitingInteractiveAuthRoute => _awaitingInteractiveAuthRoute;
   int get dataVersion => _dataVersion;
   String? get pendingDeepLink => _pendingDeepLink;
+  String? get customerAccountStatus => _customerAccountStatus;
+  bool get isCustomerSuspended =>
+      _customerAccountStatus?.trim().toUpperCase() == 'SUSPENDED';
+
+  void setCustomerAccountStatus(String? status) {
+    final normalized = status?.trim();
+    final next = (normalized == null || normalized.isEmpty)
+        ? null
+        : normalized.toUpperCase();
+    if (_customerAccountStatus == next) return;
+    _customerAccountStatus = next;
+    _safeNotify();
+  }
+
+  Future<void> _syncCustomerAccountStatus(int expectedEpoch) async {
+    if (_session.nexusRole != NexusRole.customer) {
+      _customerAccountStatus = null;
+      return;
+    }
+    try {
+      final profile = await repository.getCustomerProfile();
+      if (_disposed ||
+          expectedEpoch != _authEpoch ||
+          _session.nexusRole != NexusRole.customer) {
+        return;
+      }
+      final normalized = profile.status.trim();
+      _customerAccountStatus =
+          normalized.isEmpty ? null : normalized.toUpperCase();
+    } catch (_) {
+      // Ignore profile fetch errors on offline startup or mock repos without overrides.
+    }
+  }
 
   void setPendingDeepLink(String? route) {
     _pendingDeepLink = (route == null || route.trim().isEmpty)
@@ -78,6 +117,7 @@ class NexusSessionController extends ChangeNotifier {
     if (_disposed || !_session.isAuthenticated) return;
     _authEpoch++;
     _pendingDeepLink = null;
+    _customerAccountStatus = null;
     _session = SessionState.anonymous;
     _dataVersion++;
     _safeNotify();
@@ -91,6 +131,11 @@ class NexusSessionController extends ChangeNotifier {
       final fetched = await repository.fetchSession();
       if (_disposed || _busy || startEpoch != _authEpoch) return;
       _session = fetched;
+      if (_session.nexusRole == NexusRole.customer) {
+        await _syncCustomerAccountStatus(startEpoch);
+      } else {
+        _customerAccountStatus = null;
+      }
     } catch (_) {
       // Keep anonymous fallback when server is offline or unreachable on launch.
     } finally {
@@ -104,16 +149,27 @@ class NexusSessionController extends ChangeNotifier {
     final fetched = await repository.fetchSession();
     if (_disposed || startEpoch != _authEpoch) return _session;
     _session = fetched;
+    if (_session.nexusRole == NexusRole.customer) {
+      await _syncCustomerAccountStatus(startEpoch);
+    } else {
+      _customerAccountStatus = null;
+    }
     _safeNotify();
     return _session;
   }
 
   Future<SessionState> login(String username, String password) async {
-    _authEpoch++;
+    final loginEpoch = ++_authEpoch;
     _busy = true;
     _safeNotify();
     try {
-      _session = await repository.login(username, password);
+      final loggedIn = await repository.login(username, password);
+      if (_disposed || loginEpoch != _authEpoch) return _session;
+      _session = loggedIn;
+      _customerAccountStatus = null;
+      if (_session.nexusRole == NexusRole.customer) {
+        await _syncCustomerAccountStatus(loginEpoch);
+      }
       _dataVersion++;
       _awaitingInteractiveAuthRoute = _session.isAuthenticated;
       return _session;
@@ -130,48 +186,68 @@ class NexusSessionController extends ChangeNotifier {
     }
   }
 
-  Future<SessionState> registerCustomer({
-    required String name,
-    required String phone,
-    required String address,
-    required String cityCode,
-    required String username,
-    required String password,
-    String? email,
-    String? contactPerson,
-    String? taxId,
-    String? customerType,
+  Future<void> changeCustomerPassword({
+    required String currentPassword,
+    required String newPassword,
   }) async {
-    _authEpoch++;
-    _busy = true;
-    _safeNotify();
+    await repository.changeCustomerPassword(
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
     try {
-      _session = await repository.registerCustomer(
-        name: name,
-        phone: phone,
-        address: address,
-        cityCode: cityCode,
-        username: username,
-        password: password,
-        email: email,
-        contactPerson: contactPerson,
-        taxId: taxId,
-        customerType: customerType,
-      );
-      _dataVersion++;
-      _awaitingInteractiveAuthRoute = _session.isAuthenticated;
-      return _session;
-    } finally {
-      _busy = false;
-      _safeNotify();
-      if (_awaitingInteractiveAuthRoute) {
-        scheduleMicrotask(() {
-          if (_disposed || !_awaitingInteractiveAuthRoute) return;
-          _awaitingInteractiveAuthRoute = false;
-          _safeNotify();
-        });
+      await refreshSession();
+    } catch (_) {
+      // Best-effort session/CSRF refresh after cookie rotation.
+    }
+    final afterPasswordChanged = onAfterPasswordChanged;
+    if (afterPasswordChanged != null) {
+      try {
+        await afterPasswordChanged(_session);
+      } catch (_) {
+        // Post-password-change sync (e.g., push token re-register) is best-effort.
       }
     }
+    notifyDataChanged();
+  }
+
+  Future<StaffProfileModel> updateStaffProfile({
+    required String displayName,
+  }) async {
+    final updated = await repository.updateStaffProfile(
+      displayName: displayName,
+    );
+    try {
+      await refreshSession();
+    } catch (_) {
+      // Best-effort session refresh after profile update.
+    }
+    updateDisplayName(updated.displayName);
+    notifyDataChanged();
+    return updated;
+  }
+
+  Future<void> changeStaffPassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    await repository.changeStaffPassword(
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
+    try {
+      await refreshSession();
+    } catch (_) {
+      // Best-effort session/CSRF refresh after cookie rotation.
+    }
+    final afterPasswordChanged = onAfterPasswordChanged;
+    if (afterPasswordChanged != null) {
+      try {
+        await afterPasswordChanged(_session);
+      } catch (_) {
+        // Post-password-change sync (e.g., push token re-register) is best-effort.
+      }
+    }
+    notifyDataChanged();
   }
 
   Future<void> logout() async {
@@ -194,6 +270,7 @@ class NexusSessionController extends ChangeNotifier {
       // Always clear local session even if server logout request fails.
     } finally {
       _session = SessionState.anonymous;
+      _customerAccountStatus = null;
       _busy = false;
       _dataVersion++;
       _safeNotify();

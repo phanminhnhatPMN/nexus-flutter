@@ -69,7 +69,14 @@ void main() {
         (p) => p.type == ServiceType.dialUp,
         orElse: () => publicPlans.first,
       );
-      final targetEquip = publicEquipment.first;
+      final targetEquip = publicEquipment.firstWhere(
+        (e) => e.inStock,
+        orElse: () => publicEquipment.first,
+      );
+      expect(targetEquip.inStock, isTrue);
+      final otherEquip = publicEquipment
+          .where((e) => e.id != targetEquip.id)
+          .firstOrNull;
 
       // Authenticate each role once (6 logins total)
       final custLogin =
@@ -97,20 +104,19 @@ void main() {
           await adminRepo.login('admin.demo', 'Nexus-Demo-2026!');
       expect(adminSession.nexusRole, NexusRole.admin);
 
-      // --- Part A: Full 8-step Bulk (2-line) Broadband order with Stage 1 reject, Re-Survey, Stage 2 reject & Activation ---
-      final createdReq = await retailRepo.createRequest(
+      // --- Part A: Full 8-step Bulk (2-line) Broadband atomic walk-in order with Stage 1 reject, Re-Survey, locked hardware, Stage 2 reject & Activation ---
+      final confirmedOrder = await retailRepo.createWalkInOrder(
         customerId: custProfile.id,
         planId: broadbandPlan.id,
         hasNexusLandline: true,
         connectionCount: 2,
         requestedProductId: targetEquip.id,
       );
-      expect(createdReq.requestedProductId, targetEquip.id);
-
-      final confirmedOrder = await retailRepo.confirmRequest(createdReq.id);
       final orderCode = confirmedOrder.code;
       expect(orderCode, hasLength(11));
       expect(confirmedOrder.status, 'Pending');
+      expect(confirmedOrder.requestedProductId, targetEquip.id);
+      expect(confirmedOrder.hasFeedback, isFalse);
 
       // Step 2a + 3a: Stage 1 submit -> Billing rejectInitialPayment -> back to Pending
       final initialWorkflow = await retailRepo.getOrderWorkflow(orderCode);
@@ -156,6 +162,22 @@ void main() {
       final surveyQueue1 =
           await techRepo.listTechnicalWorkflowQueue(stage: 'survey');
       expect(surveyQueue1.any((o) => o.code == orderCode), isTrue);
+
+      // Verify router lock in Step 4 survey when order selected requestedProductId.
+      if (otherEquip != null) {
+        await expectLater(
+          () => techRepo.submitSurveyReport(
+            orderCode,
+            distanceMeters: 45,
+            distanceOk: true,
+            serverAvailable: true,
+            recommendedProductId: otherEquip.id,
+          ),
+          throwsA(
+            isA<NexusApiException>().having((e) => e.statusCode, 'statusCode', 400),
+          ),
+        );
+      }
 
       final surveyV1 = await techRepo.submitSurveyReport(
         orderCode,
@@ -281,6 +303,36 @@ void main() {
           await techRepo.listTechnicalWorkflowQueue(stage: 'installation');
       expect(installQueue.any((o) => o.code == orderCode), isTrue);
 
+      // Verify locked equipment and connectionCount quantity in Step 7 install.
+      if (otherEquip != null) {
+        await expectLater(
+          () => techRepo.submitInstallationReport(
+            orderCode,
+            assignedProductId: otherEquip.id,
+            equipmentQuantity: 2,
+            signalTestPassed: true,
+            customerRepresentative: 'Tran Minh B',
+            customerAccepted: true,
+          ),
+          throwsA(
+            isA<NexusApiException>().having((e) => e.statusCode, 'statusCode', 400),
+          ),
+        );
+      }
+      await expectLater(
+        () => techRepo.submitInstallationReport(
+          orderCode,
+          assignedProductId: targetEquip.id,
+          equipmentQuantity: 1,
+          signalTestPassed: true,
+          customerRepresentative: 'Tran Minh B',
+          customerAccepted: true,
+        ),
+        throwsA(
+          isA<NexusApiException>().having((e) => e.statusCode, 'statusCode', 400),
+        ),
+      );
+
       final serial = 'SN-E2E-${DateTime.now().millisecondsSinceEpoch}';
       final afterInstallSubmit = await techRepo.submitInstallationReport(
         orderCode,
@@ -332,7 +384,17 @@ void main() {
       expect(accountId, isNotNull);
       expect(accountId!, hasLength(16));
 
-      // --- Part B: Retail walk-in Dial-Up (D, hasNexusLandline: false) -> Stage 2 -> Cancel -> Deposit + Stage 2 Refunds ---
+      // --- Part B: Pending request deletion + Dial-Up (D, hasNexusLandline: false) -> Stage 2 -> Cancel -> Deposit + Stage 2 Refunds ---
+      final disposableReq = await retailRepo.createRequest(
+        customerId: custProfile.id,
+        planId: broadbandPlan.id,
+        hasNexusLandline: true,
+        connectionCount: 1,
+      );
+      await retailRepo.deletePendingRequest(disposableReq.id);
+      final remainingPending = await retailRepo.listPendingRequests();
+      expect(remainingPending.any((r) => r.id == disposableReq.id), isFalse);
+
       final dialReq = await retailRepo.createRequest(
         customerId: custProfile.id,
         planId: dialUpPlan.id,
@@ -448,26 +510,55 @@ void main() {
       expect(billedAcct.isPayable, isTrue);
       expect(billedAcct.currentDue, greaterThan(billedAcct1.currentDue));
 
+      // Full-balance-only billing rejects partial payment with HTTP 400.
       final halfPay = ((billedAcct.currentDue / 2) * 100).round() / 100.0;
+      await expectLater(
+        () => billingRepo.recordBillingPayment(
+          accountId,
+          invoiceId: billedAcct.latestInvoiceId,
+          amount: halfPay,
+          method: 'BankTransfer',
+          reference: 'BIL-PARTIAL-${DateTime.now().millisecondsSinceEpoch}',
+          note: 'Partial payment must be rejected',
+        ),
+        throwsA(
+          isA<NexusApiException>().having((e) => e.statusCode, 'statusCode', 400),
+        ),
+      );
+
       final afterBillingPay = await billingRepo.recordBillingPayment(
         accountId,
         invoiceId: billedAcct.latestInvoiceId,
-        amount: halfPay,
+        amount: billedAcct.currentDue,
         method: 'BankTransfer',
         reference: 'BIL-${DateTime.now().millisecondsSinceEpoch}',
-        note: 'Billing office bank transfer test',
+        note: 'Billing office full bank transfer test',
       );
-      expect(afterBillingPay.currentDue, lessThan(billedAcct.currentDue));
+      expect(afterBillingPay.currentDue, 0.0);
+      expect(afterBillingPay.invoiceStatus, 'Paid');
+
+      // 3rd cycle invoice paid in full via Retail counter ('BankTransfer').
+      final cycle3Start = nextEnd.add(const Duration(days: 1));
+      final cycle3End =
+          DateTime.utc(cycle3Start.year, cycle3Start.month + 1, cycle3Start.day);
+      final billedAcct3 = await billingRepo.createInvoice(
+        accountId,
+        equipmentFee: 3,
+        periodStart: _fmtIsoDate(cycle3Start),
+        periodEnd: _fmtIsoDate(cycle3End),
+      );
+      expect(billedAcct3.isPayable, isTrue);
 
       final afterRetailPay = await retailRepo.recordRetailPayment(
         accountId,
-        invoiceId: afterBillingPay.latestInvoiceId,
-        amount: afterBillingPay.currentDue,
+        invoiceId: billedAcct3.latestInvoiceId,
+        amount: billedAcct3.currentDue,
         method: 'BankTransfer',
         reference: 'RET-${DateTime.now().millisecondsSinceEpoch}',
-        note: 'Retail counter bank transfer test',
+        note: 'Retail counter full bank transfer test',
       );
       expect(afterRetailPay.currentDue, 0.0);
+      expect(afterRetailPay.invoiceStatus, 'Paid');
 
       // Retail calling collectDeposit must be rejected with HTTP 403 Forbidden (HardeningAndAuditSafety)
       await expectLater(
@@ -495,6 +586,20 @@ void main() {
       );
       expect(newCust.id, greaterThan(0));
 
+      // Duplicate phone on Individual customer must be rejected with HTTP 409 Conflict.
+      await expectLater(
+        () => retailRepo.createCustomer(
+          name: 'Duplicate Individual $suffix',
+          phone: phone,
+          address: '102 Le Loi, Hanoi',
+          cityCode: publicCities.first.code,
+          customerType: 'Individual',
+        ),
+        throwsA(
+          isA<NexusApiException>().having((e) => e.statusCode, 'statusCode', 409),
+        ),
+      );
+
       final updatedCust = await retailRepo.updateCustomer(
         newCust.id,
         name: 'Smoke Test Corporate $suffix',
@@ -519,9 +624,17 @@ void main() {
       final activeAcct = custBilling.firstWhere((b) => b.accountId == accountId);
       expect(activeAcct.depositHeld, greaterThan(0));
 
-      final tracked = await publicRepo.trackAccount(accountId);
-      expect(tracked.orderId, orderCode);
-      expect(tracked.accountId, accountId);
+      // Customer feedback sets OrderModel.hasFeedback == true (no /public/track or /customer/requests calls).
+      final submittedFeedback = await customerRepo.submitCustomerOrderFeedback(
+        orderCode,
+        rating: 5,
+        comment: 'Smooth 2-line fiber setup and fast activation.',
+      );
+      expect(submittedFeedback.rating, 5);
+      final custOrdersAfterFb = await customerRepo.listCustomerOrders();
+      final ratedOrder =
+          custOrdersAfterFb.firstWhere((o) => o.code == orderCode);
+      expect(ratedOrder.hasFeedback, isTrue);
 
       final overdueConns = await leadRepo.listConnections(overdueOnly: true);
       expect(overdueConns, isA<List<ConnectionModel>>());
@@ -562,15 +675,14 @@ void main() {
         ),
       );
 
-      // --- Part E: Survey clearing customer-requested hardware + Install with no hardware (c595231) ---
-      final noHwReq = await retailRepo.createRequest(
+      // --- Part E: Walk-in order without requested hardware -> Survey & Install with no hardware ---
+      final noHwOrder = await retailRepo.createWalkInOrder(
         customerId: custProfile.id,
         planId: broadbandPlan.id,
         hasNexusLandline: true,
         connectionCount: 1,
-        requestedProductId: targetEquip.id,
+        requestedProductId: null,
       );
-      final noHwOrder = await retailRepo.confirmRequest(noHwReq.id);
       final noHwCode = noHwOrder.code;
       final noHwWf0 = await retailRepo.getOrderWorkflow(noHwCode);
       final noHwDeposit =
@@ -719,6 +831,251 @@ void main() {
           isA<NexusApiException>().having((e) => e.statusCode, 'statusCode', 400),
         ),
       );
+
+      // --- Part H: Customer Portal Provisioning, Self-Service Password Change, Reset Policy & SecurityStamp ---
+      final portalSuffix = (DateTime.now().millisecondsSinceEpoch % 1000000) + 1;
+      final phoneWithLogin =
+          '+8491$portalSuffix'.padRight(11, '1').substring(0, 11);
+      final createdWithLogin = await retailRepo.createCustomer(
+        name: 'Nguyễn Minh Khôi $portalSuffix',
+        phone: phoneWithLogin,
+        address: '15 Trang Tien, Hanoi',
+        cityCode: publicCities.first.code,
+        customerType: 'Individual',
+        createPortalLogin: true,
+      );
+      expect(createdWithLogin.id, greaterThan(0));
+      expect(createdWithLogin.portalUsername, isNotNull);
+      expect(createdWithLogin.portalUsername, isNotEmpty);
+      expect(createdWithLogin.temporaryPassword, isNotNull);
+      expect(createdWithLogin.temporaryPassword!.length, 14);
+      expect(createdWithLogin.portalPasswordChangedByUser, isFalse);
+
+      // Subsequent GET /customers returns portalUsername but never exposes temporaryPassword.
+      final listedWithLogin =
+          await retailRepo.listCustomers(query: createdWithLogin.code);
+      final fetchedWithLogin =
+          listedWithLogin.firstWhere((c) => c.id == createdWithLogin.id);
+      expect(fetchedWithLogin.portalUsername, createdWithLogin.portalUsername);
+      expect(fetchedWithLogin.temporaryPassword, isNull);
+      expect(fetchedWithLogin.portalPasswordChangedByUser, isFalse);
+
+      // Create customer without login, then provision via POST /customers/{id}/portal-login.
+      final phoneWithoutLogin =
+          '+8492$portalSuffix'.padRight(11, '2').substring(0, 11);
+      final createdWithoutLogin = await retailRepo.createCustomer(
+        name: 'Portal Provision Customer $portalSuffix',
+        phone: phoneWithoutLogin,
+        address: '22 Ly Thuong Kiet, Hanoi',
+        cityCode: publicCities.first.code,
+        customerType: 'Individual',
+        createPortalLogin: false,
+      );
+      expect(createdWithoutLogin.portalUsername, isNull);
+      expect(createdWithoutLogin.temporaryPassword, isNull);
+
+      final provisioned = await retailRepo
+          .provisionCustomerPortalLogin(createdWithoutLogin.id);
+      expect(provisioned.customerId, createdWithoutLogin.id);
+      expect(provisioned.customerCode, createdWithoutLogin.code);
+      expect(provisioned.username, isNotEmpty);
+      expect(provisioned.temporaryPassword.length, 14);
+
+      // Retail reset password succeeds while portalPasswordChangedByUser == false.
+      final retailReset = await retailRepo
+          .resetCustomerPortalPassword(createdWithoutLogin.id);
+      expect(retailReset.customerId, createdWithoutLogin.id);
+      expect(retailReset.username, provisioned.username);
+      expect(retailReset.temporaryPassword.length, 14);
+      expect(
+        retailReset.temporaryPassword,
+        isNot(provisioned.temporaryPassword),
+      );
+
+      // Customer signs in with temp password and changes it via POST /customer/password.
+      final portalCustomerRepo = _newRepo();
+      final portalLoginSession = await portalCustomerRepo.login(
+        retailReset.username,
+        retailReset.temporaryPassword,
+      );
+      expect(portalLoginSession.isAuthenticated, isTrue);
+      expect(portalLoginSession.nexusRole, NexusRole.customer);
+      expect(portalLoginSession.customerId, createdWithoutLogin.id);
+
+      const customPassword = 'Customer-Own-Password-2026!';
+      await portalCustomerRepo.changeCustomerPassword(
+        currentPassword: retailReset.temporaryPassword,
+        newPassword: customPassword,
+      );
+
+      // Rotated cookie + refreshed CSRF remain valid for the active device.
+      final refreshedPortalSession = await portalCustomerRepo.fetchSession();
+      expect(refreshedPortalSession.isAuthenticated, isTrue);
+      final portalProfile = await portalCustomerRepo.getCustomerProfile();
+      expect(portalProfile.id, createdWithoutLogin.id);
+      await portalCustomerRepo.registerPushToken(
+        'fcm-smoke-portal-customer-2026-0001',
+        platform: 'android',
+      );
+
+      // Retail reset now fails with HTTP 403 once customer has set their own password.
+      final afterSelfChangeList =
+          await retailRepo.listCustomers(query: createdWithoutLogin.code);
+      final afterSelfChangeCust =
+          afterSelfChangeList.firstWhere((c) => c.id == createdWithoutLogin.id);
+      expect(afterSelfChangeCust.portalPasswordChangedByUser, isTrue);
+      expect(afterSelfChangeCust.temporaryPassword, isNull);
+
+      await expectLater(
+        () => retailRepo.resetCustomerPortalPassword(createdWithoutLogin.id),
+        throwsA(
+          isA<NexusApiException>().having((e) => e.statusCode, 'statusCode', 403),
+        ),
+      );
+
+      // Admin reset succeeds, flips flag back to false, and invalidates old customer cookie (401 SecurityStamp).
+      final adminReset = await adminRepo
+          .resetCustomerPortalPassword(createdWithoutLogin.id);
+      expect(adminReset.customerId, createdWithoutLogin.id);
+      expect(adminReset.username, provisioned.username);
+      expect(adminReset.temporaryPassword.length, 14);
+      expect(adminReset.temporaryPassword, isNot(customPassword));
+
+      await expectLater(
+        () => portalCustomerRepo.getCustomerProfile(),
+        throwsA(
+          isA<NexusApiException>().having((e) => e.statusCode, 'statusCode', 401),
+        ),
+      );
+
+      final afterAdminResetList =
+          await adminRepo.listCustomers(query: createdWithoutLogin.code);
+      final afterAdminResetCust =
+          afterAdminResetList.firstWhere((c) => c.id == createdWithoutLogin.id);
+      expect(afterAdminResetCust.portalPasswordChangedByUser, isFalse);
+      expect(afterAdminResetCust.temporaryPassword, isNull);
+
+      final reloginRepo = _newRepo();
+      final reloginSession = await reloginRepo.login(
+        adminReset.username,
+        adminReset.temporaryPassword,
+      );
+      expect(reloginSession.isAuthenticated, isTrue);
+      expect(reloginSession.customerId, createdWithoutLogin.id);
+      await reloginRepo.logout();
+
+      // --- Part I: Connection Lifecycle RBAC (TechLead-only direct actions) & Lifecycle Requests (/api/lifecycle-requests*) ---
+      final activeConn = (await techRepo.listConnections(query: orderCode))
+          .firstWhere((c) => c.accountId == accountId);
+      expect(activeConn.id, isNotNull);
+      final connId = activeConn.id!;
+
+      // Technical direct suspend must be rejected with HTTP 403 Forbidden.
+      await expectLater(
+        () => techRepo.suspendConnection(
+          accountId,
+          reason: 'Direct technical attempt should fail',
+        ),
+        throwsA(
+          isA<NexusApiException>().having((e) => e.statusCode, 'statusCode', 403),
+        ),
+      );
+
+      // Technical submits Suspend request -> Admin rejects -> connection stays Active.
+      final lifecycleReq1 = await techRepo.submitLifecycleRequest(
+        connectionId: connId,
+        action: 'Suspend',
+        reason: 'Scheduled splice maintenance',
+      );
+      expect(lifecycleReq1.status, 'Pending');
+      expect(lifecycleReq1.action, 'Suspend');
+
+      final pendingLifecycle = await leadRepo.listLifecycleRequests(
+        status: 'Pending',
+        connectionId: connId,
+      );
+      expect(pendingLifecycle.any((r) => r.id == lifecycleReq1.id), isTrue);
+
+      final rejectedLifecycle = await adminRepo.rejectLifecycleRequest(
+        lifecycleReq1.id,
+        note: 'Defer until weekend window',
+      );
+      expect(rejectedLifecycle.status, 'Rejected');
+
+      // Technical submits Suspend request -> TechLead approves -> connection becomes TemporarilyInactive.
+      final lifecycleReq2 = await techRepo.submitLifecycleRequest(
+        connectionId: connId,
+        action: 'Suspend',
+        reason: 'Approved weekend maintenance window',
+      );
+      final approvedLifecycle = await leadRepo.approveLifecycleRequest(
+        lifecycleReq2.id,
+        note: 'Approved by TechLead',
+      );
+      expect(approvedLifecycle.status, 'Approved');
+      expect(approvedLifecycle.currentConnectionStatus, 'TemporarilyInactive');
+
+      // Technical submits Reactivate request -> TechLead directly reactivates -> pending request auto-resolves as Approved.
+      final lifecycleReq3 = await techRepo.submitLifecycleRequest(
+        connectionId: connId,
+        action: 'Reactivate',
+        reason: 'Maintenance finished',
+      );
+      final reactivatedConn = await leadRepo.reactivateConnection(accountId);
+      expect(reactivatedConn.status, 'Active');
+      final allLifecycleForConn =
+          await leadRepo.listLifecycleRequests(connectionId: connId);
+      final autoResolved =
+          allLifecycleForConn.firstWhere((r) => r.id == lifecycleReq3.id);
+      expect(autoResolved.status, 'Approved');
+
+      // --- Part J: Staff Self-Service Profile & Password (/api/me, PUT /me, POST /me/password + rotated cookie & SecurityStamp) ---
+      final retailProfile = await retailRepo.getStaffProfile();
+      expect(retailProfile.username, 'retail.demo');
+      expect(retailProfile.role, 'Retail');
+
+      final techProfileBefore = await techRepo.getStaffProfile();
+      expect(techProfileBefore.username, 'technical.demo');
+      expect(techProfileBefore.role, 'Technical');
+      expect(techProfileBefore.active, isTrue);
+
+      final renamedTech = await techRepo.updateStaffProfile(
+        displayName: 'Field Ops Smoke Updated',
+      );
+      expect(renamedTech.displayName, 'Field Ops Smoke Updated');
+      final renamedSession = await techRepo.fetchSession();
+      expect(renamedSession.displayName, 'Field Ops Smoke Updated');
+      await techRepo.updateStaffProfile(
+        displayName: techProfileBefore.displayName,
+      );
+
+      // Second device session is invalidated (401 SecurityStamp) while active device keeps rotated cookie.
+      final techOtherDevice = _newRepo();
+      await techOtherDevice.login('technical.demo', 'Nexus-Demo-2026!');
+      const rotatedStaffPass = 'Staff-Rotated-Pass-2026!';
+      await techRepo.changeStaffPassword(
+        currentPassword: 'Nexus-Demo-2026!',
+        newPassword: rotatedStaffPass,
+      );
+
+      final rotatedTechSession = await techRepo.fetchSession();
+      expect(rotatedTechSession.isAuthenticated, isTrue);
+      final afterRotateProfile = await techRepo.getStaffProfile();
+      expect(afterRotateProfile.username, 'technical.demo');
+
+      await expectLater(
+        () => techOtherDevice.getStaffProfile(),
+        throwsA(
+          isA<NexusApiException>().having((e) => e.statusCode, 'statusCode', 401),
+        ),
+      );
+
+      // Restore demo staff password cleanly.
+      await techRepo.changeStaffPassword(
+        currentPassword: rotatedStaffPass,
+        newPassword: 'Nexus-Demo-2026!',
+      );
+      expect((await techRepo.fetchSession()).isAuthenticated, isTrue);
 
       await Future.wait([
         customerRepo.logout(),

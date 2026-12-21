@@ -10,20 +10,17 @@ abstract class NexusRepository {
 
   Future<SessionState> login(String username, String password);
 
-  Future<SessionState> registerCustomer({
-    required String name,
-    required String phone,
-    required String address,
-    required String cityCode,
-    required String username,
-    required String password,
-    String? email,
-    String? contactPerson,
-    String? taxId,
-    String? customerType,
-  });
-
   Future<SessionState> logout();
+
+  // --- Staff Self-Service Profile & Password ---
+  Future<StaffProfileModel> getStaffProfile();
+
+  Future<StaffProfileModel> updateStaffProfile({required String displayName});
+
+  Future<void> changeStaffPassword({
+    required String currentPassword,
+    required String newPassword,
+  });
 
   // --- Public (Zero-PII) ---
   Future<List<ServicePlanModel>> listPublicPlans();
@@ -31,10 +28,6 @@ abstract class NexusRepository {
   Future<List<CityModel>> listPublicCities();
 
   Future<List<PublicEquipmentModel>> listPublicEquipment();
-
-  Future<PublicTrackResult> trackOrder(String code);
-
-  Future<PublicTrackResult> trackAccount(String accountId);
 
   // --- Authenticated Catalog ---
   Future<List<CityModel>> listCities();
@@ -59,15 +52,9 @@ abstract class NexusRepository {
     String? customerType,
   });
 
-  Future<List<ServiceRequestModel>> listCustomerRequests();
-
-  Future<ServiceRequestModel> createCustomerRequest({
-    required int planId,
-    required bool hasNexusLandline,
-    int connectionCount = 1,
-    String? address,
-    String? cityCode,
-    int? requestedProductId,
+  Future<void> changeCustomerPassword({
+    required String currentPassword,
+    required String newPassword,
   });
 
   Future<List<OrderModel>> listCustomerOrders();
@@ -86,12 +73,16 @@ abstract class NexusRepository {
 
   Future<List<BillingAccountModel>> listCustomerBilling();
 
-  Future<BillingAccountModel> payCustomerInvoice(
+  Future<PayPalOrderModel> createPayPalOrder(
     String accountId, {
     int? invoiceId,
-    double? amount,
-    String? note,
-    String? operationId,
+    int? returnPort,
+  });
+
+  Future<PayPalCaptureModel> capturePayPalOrder(
+    String accountId, {
+    required String payPalOrderId,
+    int? invoiceId,
   });
 
   Future<List<DepositLedgerModel>> listCustomerDeposits();
@@ -227,6 +218,8 @@ abstract class NexusRepository {
     String? serviceType,
     String? cityCode,
     bool overdueOnly = false,
+    String? fromDate,
+    String? toDate,
   });
 
   Future<ConnectionModel> suspendConnection(
@@ -238,6 +231,29 @@ abstract class NexusRepository {
 
   Future<ConnectionModel> terminateConnection(
     String accountId, {
+    String? note,
+  });
+
+  // --- Connection Lifecycle Change Requests ---
+  Future<List<ConnectionLifecycleRequestModel>> listLifecycleRequests({
+    String? status,
+    String? action,
+    int? connectionId,
+  });
+
+  Future<ConnectionLifecycleRequestModel> submitLifecycleRequest({
+    required int connectionId,
+    required String action,
+    String? reason,
+  });
+
+  Future<ConnectionLifecycleRequestModel> approveLifecycleRequest(
+    int id, {
+    String? note,
+  });
+
+  Future<ConnectionLifecycleRequestModel> rejectLifecycleRequest(
+    int id, {
     String? note,
   });
 
@@ -254,6 +270,7 @@ abstract class NexusRepository {
     String? contactPerson,
     String? customerType,
     String? status,
+    bool createPortalLogin = false,
   });
 
   Future<CustomerModel> updateCustomer(
@@ -269,6 +286,10 @@ abstract class NexusRepository {
     String? status,
   });
 
+  Future<CustomerPortalLoginModel> provisionCustomerPortalLogin(int customerId);
+
+  Future<CustomerPortalLoginModel> resetCustomerPortalPassword(int customerId);
+
   Future<List<ServiceRequestModel>> listPendingRequests();
 
   Future<ServiceRequestModel> createRequest({
@@ -281,11 +302,27 @@ abstract class NexusRepository {
 
   Future<OrderModel> confirmRequest(int requestId);
 
+  Future<void> deletePendingRequest(int requestId);
+
+  Future<OrderModel> createWalkInOrder({
+    required int customerId,
+    required int planId,
+    required bool hasNexusLandline,
+    int connectionCount = 1,
+    int? requestedProductId,
+  });
+
   Future<List<OrderModel>> listOrders({String? code, String? status});
 
   Future<OrderDetailModel> getOrderDetail(String code);
 
   Future<OrderModel> cancelOrder(String code, {required String reason});
+
+  Future<OrderFeedbackItem> submitOrderFeedback(
+    String code, {
+    required int rating,
+    required String comment,
+  });
 
   Future<List<BillingAccountModel>> listRetailBillingAccounts({
     String? query,
@@ -330,6 +367,11 @@ abstract class NexusRepository {
     String? operationId,
   });
 
+  Future<BillingAccountModel> reversePayment(
+    int paymentId, {
+    required String reason,
+  });
+
   Future<List<DepositLedgerModel>> listDeposits({String? query});
 
   Future<DepositLedgerModel> collectDeposit(
@@ -350,10 +392,20 @@ abstract class NexusRepository {
     String? operationId,
   });
 
-  // --- Admin Read-Only ---
+  // --- Admin & Plan Changes ---
   Future<List<StaffAccountModel>> listEmployees();
 
   Future<List<PlanChangeRequestModel>> listPlanChanges({String? status});
+
+  Future<PlanChangeRequestModel> approvePlanChange(
+    int requestId, {
+    String? reviewNote,
+  });
+
+  Future<PlanChangeRequestModel> rejectPlanChange(
+    int requestId, {
+    String? reviewNote,
+  });
 
   // --- Role Notifications & Live SSE ---
   Future<NotificationFeedModel> listNotifications({int limit = 50});

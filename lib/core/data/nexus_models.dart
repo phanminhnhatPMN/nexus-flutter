@@ -5,6 +5,7 @@ export 'package:app_nexus_service/mock/nexus_mock_data.dart';
 const double kNexusServiceTaxRate = 0.1224;
 const String kExtraCableItemName = 'Extra Cable Pulling';
 const String kExtraCableUnit = 'm';
+const double kFreeCableAllowanceMeters = 100.0;
 const double kExtraCableRatePerMeterUsd = 0.1;
 const int kOrderWorkflowStepCount = 8;
 
@@ -27,9 +28,56 @@ double roundUsd(double value) {
 double computeNexusServiceTax(double subtotal) =>
     roundUsd(subtotal * kNexusServiceTaxRate);
 
+/// Computes billable extra cable meters above the 100m free allowance (`<= 100m` -> `0.0`).
+double computeBillableExtraCableMeters(double distanceMeters) {
+  if (!distanceMeters.isFinite ||
+      distanceMeters <= kFreeCableAllowanceMeters) {
+    return 0.0;
+  }
+  return roundUsd(distanceMeters - kFreeCableAllowanceMeters);
+}
+
 /// Computes pro-rated `$1.00 / 10m` (`$0.10/m`) extra cable pulling fee.
 double computeExtraCableFee(double meters) =>
     meters <= 0 ? 0.0 : roundUsd(meters * kExtraCableRatePerMeterUsd);
+
+/// Formats a plan billing cycle suffix matching Web `formatPlanCycleSuffix`.
+String formatPlanCycleSuffix(int? validityMonths) => switch (validityMonths) {
+      1 => '/mo',
+      3 => '/3 mo',
+      6 => '/6 mo',
+      12 => '/yr',
+      _ => '/cycle',
+    };
+
+final RegExp _parentheticalPriceRegex = RegExp(r'\s*\([^)]*\$[^)]*\)');
+final RegExp _inlinePriceSegmentRegex = RegExp(
+  r'\s*(?:[·•,;|-]\s*)?\$[\d,.]+(?:\s*\/\s*[a-zA-Z0-9]+)?',
+);
+final RegExp _autoCalculatedPriceNoteRegex = RegExp(
+  r'^auto-calculated\s+at\b',
+  caseSensitive: false,
+);
+
+/// Removes currency/rate segments from notes for price-free Technical & Tech-Lead views.
+/// Returns an empty string when no non-pricing text remains.
+String stripPricingFromNote(String note) {
+  final trimmed = note.trim();
+  if (trimmed.isEmpty || _autoCalculatedPriceNoteRegex.hasMatch(trimmed)) {
+    return '';
+  }
+  var cleaned = trimmed
+      .replaceAll(_parentheticalPriceRegex, '')
+      .replaceAll(_inlinePriceSegmentRegex, '');
+  final hadPriceRemoved = cleaned != trimmed;
+  cleaned = cleaned
+      .replaceAll(RegExp(r'\s{2,}'), ' ')
+      .replaceAll(RegExp(r'[\s·•,;-]+$'), '');
+  if (hadPriceRemoved) {
+    cleaned = cleaned.replaceFirst(RegExp(r'^[\s·•,;-]+'), '');
+  }
+  return cleaned.trim();
+}
 
 /// Formats an ISO-8601 timestamp into a concise UTC label (`YYYY-MM-DD HH:mm UTC`).
 String formatUtcLabel(String? iso) {
@@ -85,6 +133,36 @@ String formatLocalTimestamp(String? raw) {
   ];
   String two(int v) => v.toString().padLeft(2, '0');
   return '${months[local.month - 1]} ${local.day}, ${two(local.hour)}:${two(local.minute)}';
+}
+
+/// Formats an ISO-8601 or UTC label timestamp into a concise calendar date (`Dec 28, 2026`).
+String formatShortDate(String? raw) {
+  if (raw == null) return '—';
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed == '—') return '—';
+  var parsed = DateTime.tryParse(trimmed);
+  if (parsed == null && trimmed.endsWith(' UTC')) {
+    final normalized =
+        '${trimmed.substring(0, trimmed.length - 4).replaceFirst(' ', 'T')}:00Z';
+    parsed = DateTime.tryParse(normalized);
+  }
+  if (parsed == null) return trimmed;
+  final local = parsed.toLocal();
+  const months = <String>[
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  return '${months[local.month - 1]} ${local.day}, ${local.year}';
 }
 
 /// Formats an ISO-8601 timestamp into concise relative wording (`Just now`, `5m ago`, `2h ago`, `3d ago`).
@@ -157,7 +235,7 @@ String? mapNotificationRouteToMobile(
       },
     NexusRole.retail => switch (path) {
         '/retail/customers' => '/retail/customers',
-        '/retail/collections' => '/retail/collections',
+        '/retail/collections' || '/retail/billing' => '/retail/collections',
         '/retail/orders' ||
         '/retail/requests' ||
         '/retail/lifecycle' ||
@@ -193,6 +271,7 @@ String? mapNotificationRouteToMobile(
           '/techlead/activate',
         '/tech-lead/plan-changes' ||
         '/tech-lead/connections' ||
+        '/tech-lead/lifecycle' ||
         '/techlead/lifecycle' =>
           '/techlead/lifecycle',
         _ => null,
@@ -205,8 +284,9 @@ String? mapNotificationRouteToMobile(
       },
     NexusRole.admin => switch (path) {
         '/admin/plan-changes' => '/admin/catalog?tab=plan-changes',
+        '/admin/lifecycle-requests' => '/admin/catalog?tab=lifecycle',
         '/admin/purchases' || '/admin/catalog' => '/admin/catalog',
-        '/admin/directory' => '/admin/directory',
+        '/admin/directory' || '/admin/customers' => '/admin/directory',
         '/admin/overview' || '/admin/queries' => '/admin/overview',
         _ => null,
       },
@@ -216,6 +296,7 @@ String? mapNotificationRouteToMobile(
 /// Converts backend payment channel codes into plain English labels.
 String friendlyChannelLabel(String channel) => switch (channel.trim()) {
       'CustomerPortal' => 'Online Payment',
+      'PayPal' => 'PayPal',
       'RetailOutlet' => 'Store Counter',
       'CityOffice' => 'Billing Office',
       'Advance' => 'Advance Credit',
@@ -225,6 +306,7 @@ String friendlyChannelLabel(String channel) => switch (channel.trim()) {
 /// Converts backend payment method codes into plain English labels.
 String friendlyMethodLabel(String method) => switch (method.trim()) {
       'BankTransfer' => 'Bank Transfer',
+      'PayPal' => 'PayPal',
       'AdvanceCredit' => 'Advance Credit',
       'NoCharge' => 'No Charge',
       'Waiver' => 'Bulk Waiver',
@@ -236,7 +318,6 @@ String friendlyRefundStatusLabel(String status) => switch (status.trim()) {
       'None' => 'None',
       'Pending' || 'RefundPending' => 'Refund Pending',
       'Refunded' => 'Refunded',
-      'NeedsReconciliation' => 'Needs Review',
       _ => status,
     };
 
@@ -313,7 +394,7 @@ String orderWorkflowNextCue(String status) => switch (status.trim()) {
       'Pending' => 'Next: Retail collects advance deposit',
       'PendingInitialBilling' => 'Next: Billing verifies deposit',
       'SurveyPending' => 'Next: Technical completes site survey',
-      'SurveySubmitted' => 'Next: Tech-Lead reviews survey & pricing',
+      'SurveySubmitted' => 'Next: Tech-Lead reviews site survey',
       'RejectedForResurvey' => 'Next: Technical submits updated site survey',
       'PendingFinalBilling' => 'Next: Retail collects extra fee & Billing verifies',
       'ReadyForInstallation' => 'Next: Technical completes installation',
@@ -321,7 +402,7 @@ String orderWorkflowNextCue(String status) => switch (status.trim()) {
       'RejectedForRework' => 'Next: Technical completes rework & re-submits',
       'Feasible' => 'Next: Technical completes installation',
       'Connected' || 'Active' => 'Service active · Managed by Billing & Technical',
-      'TemporarilyInactive' => 'Suspended · Technical can reactivate connection',
+      'TemporarilyInactive' => 'Suspended · Tech-Lead can reactivate connection',
       'PermanentlyInactive' => 'Connection permanently closed',
       'NotFeasible' => 'Site not feasible · Billing handles deposit refund',
       'Cancelled' => 'Order cancelled · Billing handles deposit refund',
@@ -445,39 +526,6 @@ class SessionState {
   }
 }
 
-/// Public tracking payload from `/api/public/track/order/{code}` or `/account/{accountId}`.
-class PublicTrackResult {
-  const PublicTrackResult({
-    required this.type,
-    required this.id,
-    required this.orderId,
-    required this.serviceType,
-    required this.status,
-    required this.cityCode,
-    this.accountId,
-  });
-
-  final String type; // order | account
-  final String id;
-  final String orderId;
-  final ServiceType serviceType;
-  final String status;
-  final String cityCode;
-  final String? accountId;
-
-  factory PublicTrackResult.fromJson(Map<String, dynamic> json) {
-    return PublicTrackResult(
-      type: json['type']?.toString() ?? 'order',
-      id: json['id']?.toString() ?? '',
-      orderId: json['orderId']?.toString() ?? json['id']?.toString() ?? '',
-      serviceType: ServiceType.fromApi(json['serviceType']?.toString() ?? 'B'),
-      status: json['status']?.toString() ?? 'Pending',
-      cityCode: json['cityCode']?.toString() ?? '',
-      accountId: _asNullableString(json['accountId']),
-    );
-  }
-}
-
 /// Public equipment item from `GET /api/public/equipment`.
 class PublicEquipmentModel {
   const PublicEquipmentModel({
@@ -485,12 +533,14 @@ class PublicEquipmentModel {
     required this.name,
     required this.description,
     required this.replacementPrice,
+    this.inStock = true,
   });
 
   final int id;
   final String name;
   final String description;
   final double replacementPrice;
+  final bool inStock;
 
   factory PublicEquipmentModel.fromJson(Map<String, dynamic> json) {
     return PublicEquipmentModel(
@@ -498,6 +548,181 @@ class PublicEquipmentModel {
       name: json['name']?.toString() ?? '',
       description: json['description']?.toString() ?? '',
       replacementPrice: _asDouble(json['replacementPrice']),
+      inStock: _asBool(json['inStock'], true),
+    );
+  }
+}
+
+/// Authenticated staff self-service profile (`StaffProfileView`) from `GET`/`PUT /api/me`.
+class StaffProfileModel {
+  const StaffProfileModel({
+    required this.id,
+    required this.username,
+    required this.displayName,
+    required this.role,
+    required this.active,
+    this.retailShopId,
+    this.retailShopCode,
+    this.retailShopName,
+    this.retailShopCityCode,
+  });
+
+  final int id;
+  final String username;
+  final String displayName;
+  final String role;
+  final bool active;
+  final int? retailShopId;
+  final String? retailShopCode;
+  final String? retailShopName;
+  final String? retailShopCityCode;
+
+  factory StaffProfileModel.fromJson(Map<String, dynamic> json) {
+    return StaffProfileModel(
+      id: _asInt(json['id']),
+      username: json['username']?.toString() ?? '',
+      displayName: json['displayName']?.toString() ?? '',
+      role: json['role']?.toString() ?? '',
+      active: _asBool(json['active'], true),
+      retailShopId: _asNullableInt(json['retailShopId']),
+      retailShopCode: _asNullableString(json['retailShopCode']),
+      retailShopName: _asNullableString(json['retailShopName']),
+      retailShopCityCode: _asNullableString(json['retailShopCityCode']),
+    );
+  }
+}
+
+/// Connection lifecycle change request (`ConnectionLifecycleRequestView`) from `/api/lifecycle-requests`.
+class ConnectionLifecycleRequestModel {
+  const ConnectionLifecycleRequestModel({
+    required this.id,
+    required this.connectionId,
+    this.accountId,
+    required this.customerName,
+    required this.customerPhone,
+    required this.serviceType,
+    required this.planName,
+    required this.currentConnectionStatus,
+    required this.action,
+    this.reason,
+    required this.status,
+    required this.requestedAt,
+    this.requestedById,
+    this.requestedByName,
+    this.requestedByRole,
+    this.reviewedById,
+    this.reviewedByName,
+    this.reviewedAt,
+    this.reviewNote,
+  });
+
+  final int id;
+  final int connectionId;
+  final String? accountId;
+  final String customerName;
+  final String customerPhone;
+  final String serviceType;
+  final String planName;
+  final String currentConnectionStatus;
+  final String action; // Suspend | Reactivate | Terminate
+  final String? reason;
+  final String status; // Pending | Approved | Rejected
+  final String requestedAt;
+  final int? requestedById;
+  final String? requestedByName;
+  final String? requestedByRole;
+  final int? reviewedById;
+  final String? reviewedByName;
+  final String? reviewedAt;
+  final String? reviewNote;
+
+  factory ConnectionLifecycleRequestModel.fromJson(Map<String, dynamic> json) {
+    return ConnectionLifecycleRequestModel(
+      id: _asInt(json['id']),
+      connectionId: _asInt(json['connectionId']),
+      accountId: _asNullableString(json['accountId']),
+      customerName: json['customerName']?.toString() ?? '',
+      customerPhone: json['customerPhone']?.toString() ?? '',
+      serviceType: json['serviceType']?.toString() ?? '',
+      planName: json['planName']?.toString() ?? '',
+      currentConnectionStatus:
+          json['currentConnectionStatus']?.toString() ?? 'Active',
+      action: json['action']?.toString() ?? '',
+      reason: _asNullableString(json['reason']),
+      status: json['status']?.toString() ?? 'Pending',
+      requestedAt: formatUtcLabel(json['requestedAt']?.toString()),
+      requestedById: _asNullableInt(json['requestedById']),
+      requestedByName: _asNullableString(json['requestedByName']),
+      requestedByRole: _asNullableString(json['requestedByRole']),
+      reviewedById: _asNullableInt(json['reviewedById']),
+      reviewedByName: _asNullableString(json['reviewedByName']),
+      reviewedAt: _formatOptionalUtcLabel(json['reviewedAt']),
+      reviewNote: _asNullableString(json['reviewNote']),
+    );
+  }
+}
+
+/// PayPal Orders v2 checkout payload (`PayPalOrderView`).
+class PayPalOrderModel {
+  const PayPalOrderModel({
+    required this.payPalOrderId,
+    required this.approveUrl,
+    required this.accountId,
+    required this.invoiceId,
+    required this.invoiceNumber,
+    required this.amount,
+    required this.currency,
+  });
+
+  final String payPalOrderId;
+  final String approveUrl;
+  final String accountId;
+  final int invoiceId;
+  final String invoiceNumber;
+  final double amount;
+  final String currency;
+
+  factory PayPalOrderModel.fromJson(Map<String, dynamic> json) {
+    return PayPalOrderModel(
+      payPalOrderId: json['payPalOrderId']?.toString() ?? '',
+      approveUrl: json['approveUrl']?.toString() ?? '',
+      accountId: json['accountId']?.toString() ?? '',
+      invoiceId: _asInt(json['invoiceId']),
+      invoiceNumber: json['invoiceNumber']?.toString() ?? '',
+      amount: _asDouble(json['amount']),
+      currency: json['currency']?.toString() ?? 'USD',
+    );
+  }
+}
+
+/// PayPal Orders v2 capture outcome (`PayPalCaptureView`).
+class PayPalCaptureModel {
+  const PayPalCaptureModel({
+    required this.payPalOrderId,
+    required this.captureId,
+    this.payerEmail,
+    required this.amountPaid,
+    required this.currency,
+    required this.billing,
+  });
+
+  final String payPalOrderId;
+  final String captureId;
+  final String? payerEmail;
+  final double amountPaid;
+  final String currency;
+  final BillingAccountModel billing;
+
+  factory PayPalCaptureModel.fromJson(Map<String, dynamic> json) {
+    return PayPalCaptureModel(
+      payPalOrderId: json['payPalOrderId']?.toString() ?? '',
+      captureId: json['captureId']?.toString() ?? '',
+      payerEmail: _asNullableString(json['payerEmail']),
+      amountPaid: _asDouble(json['amountPaid']),
+      currency: json['currency']?.toString() ?? 'USD',
+      billing: NexusJsonMappers.billingAccountFromJson(
+        _asJsonMap(json['billing']),
+      ),
     );
   }
 }
@@ -1021,6 +1246,30 @@ class OrderWorkflowModel {
   }
 }
 
+/// One-time customer portal login credentials returned on provision or reset (`CustomerPortalLoginView`).
+class CustomerPortalLoginModel {
+  const CustomerPortalLoginModel({
+    required this.customerId,
+    required this.customerCode,
+    required this.username,
+    required this.temporaryPassword,
+  });
+
+  final int customerId;
+  final String customerCode;
+  final String username;
+  final String temporaryPassword;
+
+  factory CustomerPortalLoginModel.fromJson(Map<String, dynamic> json) {
+    return CustomerPortalLoginModel(
+      customerId: _asInt(json['customerId']),
+      customerCode: json['customerCode']?.toString() ?? '',
+      username: json['username']?.toString() ?? '',
+      temporaryPassword: json['temporaryPassword']?.toString() ?? '',
+    );
+  }
+}
+
 /// Authenticated customer self-service profile (`CustomerProfileView`).
 class CustomerProfileModel {
   const CustomerProfileModel({
@@ -1201,7 +1450,6 @@ abstract final class NexusJsonMappers {
         stdCallRate: _asDouble(json['stdCallRate']),
         mobileMsgRate: _asDouble(json['mobileMsgRate']),
         active: _asBool(json['active'], true),
-        advancePerConnection: _asNullableDouble(json['advancePerConnection']),
       );
 
   static CustomerModel customerFromJson(Map<String, dynamic> json) =>
@@ -1217,6 +1465,10 @@ abstract final class NexusJsonMappers {
         status: json['status']?.toString() ?? 'ACTIVE',
         taxId: _asNullableString(json['taxId']),
         contactPerson: _asNullableString(json['contactPerson']),
+        portalUsername: _asNullableString(json['portalUsername']),
+        portalPasswordChangedByUser:
+            _asBool(json['portalPasswordChangedByUser']),
+        temporaryPassword: _asNullableString(json['temporaryPassword']),
       );
 
   static ServiceRequestModel serviceRequestFromJson(Map<String, dynamic> json) =>
@@ -1298,6 +1550,7 @@ abstract final class NexusJsonMappers {
       additionalChargeTotal: _asDouble(json['additionalChargeTotal']),
       additionalChargePaid: _asDouble(json['additionalChargePaid']),
       hasPendingStage2Payment: _asBool(json['hasPendingStage2Payment']),
+      hasFeedback: _asBool(json['hasFeedback']) || firstFeedback != null,
       requestedProductId: _asNullableInt(req['requestedProductId']),
       requestedProductName: _asNullableString(req['requestedProductName']),
       feedbackRating: firstFeedback?.rating,
@@ -1324,6 +1577,13 @@ abstract final class NexusJsonMappers {
       dueAmount: _asDouble(json['dueAmount']),
       status: json['status']?.toString() ?? 'Unpaid',
       billingPeriodEndIso: _asNullableString(json['billingPeriodEnd']),
+      paidAt: _formatOptionalUtcLabel(json['paidAt']),
+      dueDate: _formatOptionalUtcLabel(json['dueDate']),
+      discountAmount: _asDouble(json['discountAmount']),
+      discountPercent: _asInt(json['discountPercent']),
+      localMinutes: _asInt(json['localMinutes']),
+      stdMinutes: _asInt(json['stdMinutes']),
+      mobileMinutes: _asInt(json['mobileMinutes']),
     );
   }
 
@@ -1374,8 +1634,35 @@ abstract final class NexusJsonMappers {
       latestInvoiceId: _asNullableInt(json['invoiceId']),
       latestInvoiceNumber: _asNullableString(json['invoiceNumber']),
       dueDate: _formatOptionalUtcLabel(json['dueDate']),
+      paidAt: _formatOptionalUtcLabel(json['paidAt']),
+      refundAmount: _asDouble(json['refundAmount']),
+      refundedAt: _formatOptionalUtcLabel(json['refundedAt']),
+      localMinutes: _asInt(json['localMinutes']),
+      stdMinutes: _asInt(json['stdMinutes']),
+      mobileMinutes: _asInt(json['mobileMinutes']),
+      discountAmount: _asDouble(json['discountAmount']),
+      discountPercent: _asInt(json['discountPercent']),
     );
   }
+
+  static DepositTransactionModel depositTransactionFromJson(
+    Map<String, dynamic> json,
+  ) =>
+      DepositTransactionModel(
+        id: _asNullableInt(json['id']),
+        operationId: _asNullableString(json['operationId']),
+        kind: json['kind']?.toString() ?? 'Collection',
+        amount: _asDouble(json['amount']),
+        reference: json['reference']?.toString() ?? '',
+        method: json['method']?.toString() ?? 'Cash',
+        actor: _asNullableString(json['actor']),
+        at: formatUtcLabel(json['at']?.toString()),
+        note: json['note']?.toString() ?? '',
+        collectedAfter: _asDouble(json['collectedAfter']),
+        refundedAfter: _asDouble(json['refundedAfter']),
+        retailShopId: _asNullableInt(json['retailShopId']),
+        sourceInvoiceId: _asNullableInt(json['sourceInvoiceId']),
+      );
 
   static DepositLedgerModel depositFromJson(Map<String, dynamic> json) {
     final orderId = json['orderId']?.toString() ?? '';
@@ -1386,6 +1673,7 @@ abstract final class NexusJsonMappers {
         ? (grossDeposit / type.standardDeposit).round().clamp(1, 10000)
         : 1;
     final txs = _asJsonList(json['transactions']);
+    final parsedTransactions = txs.map(depositTransactionFromJson).toList();
     final lastTxAt =
         txs.isNotEmpty ? _formatOptionalUtcLabel(txs.last['at']) : null;
     return DepositLedgerModel(
@@ -1404,8 +1692,8 @@ abstract final class NexusJsonMappers {
       lastUpdated: lastTxAt ?? (json['orderStatus']?.toString() ?? '—'),
       remainingToCollectOverride: _asNullableDouble(json['remainingToCollect']),
       refundableAmountOverride: _asNullableDouble(json['refundableAmount']),
-      needsReconciliation: _asBool(json['needsReconciliation']),
       connectionStatus: _asNullableString(json['connectionStatus']),
+      transactions: parsedTransactions,
     );
   }
 
@@ -1494,6 +1782,8 @@ abstract final class NexusJsonMappers {
       currentPlanPrice: _asNullableDouble(json['currentPlanPrice']),
       targetPlanId: _asNullableInt(json['targetPlanId']),
       targetPlanPrice: _asNullableDouble(json['targetPlanPrice']),
+      requestedById: requestedById,
+      reviewedById: _asNullableInt(json['reviewedById']),
       reviewedByName: _asNullableString(json['reviewedByName']),
       reviewedAt: _formatOptionalUtcLabel(json['reviewedAt']),
     );

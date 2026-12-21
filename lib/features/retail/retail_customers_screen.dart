@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
 import 'package:app_nexus_service/core/network/nexus_api_client.dart';
 import 'package:app_nexus_service/core/state/nexus_session_controller.dart';
@@ -10,9 +11,10 @@ import 'package:app_nexus_service/core/widgets/bento_card.dart';
 import 'package:app_nexus_service/core/widgets/liquid_glass_nav_bar.dart';
 import 'package:app_nexus_service/core/widgets/nexus_sheet_helpers.dart';
 import 'package:app_nexus_service/core/widgets/page_header.dart';
+import 'package:app_nexus_service/core/widgets/portal_credentials_sheet.dart';
 import 'package:app_nexus_service/core/widgets/status_pill.dart';
 
-/// Retail Customer Directory with live search, New Customer onboarding, and Edit Customer modal.
+/// Retail Customer Directory with live search, portal login provisioning, and Edit Customer modal.
 class RetailCustomersScreen extends StatefulWidget {
   const RetailCustomersScreen({super.key});
 
@@ -152,21 +154,16 @@ class _RetailCustomersScreenState extends State<RetailCustomersScreen> {
       onRefresh: _load,
       child: NexusScrollBody(
         children: [
-          NexusPageHeader(
+          const NexusPageHeader(
             title: 'Customers',
-            subtitle: 'Subscriber Onboarding & Directory',
+            subtitle: 'Subscriber directory & portal logins',
             role: NexusRole.retail,
-            trailingAction: NexusHeaderActionPill(
-              label: 'New',
-              icon: CupertinoIcons.plus,
-              color: NexusColors.retailAccent,
-              onPressed: _showNewCustomerSheet,
-            ),
           ),
           BentoCard(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
             child: TextField(
               controller: _searchCtrl,
+              maxLength: 120,
               onChanged: _onSearchChanged,
               onSubmitted: (_) {
                 _debounce?.cancel();
@@ -178,6 +175,7 @@ class _RetailCustomersScreenState extends State<RetailCustomersScreen> {
                 border: InputBorder.none,
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,
+                counterText: '',
                 contentPadding: const EdgeInsets.symmetric(vertical: 12),
                 hintText: 'Search customer ID, name, phone...',
                 prefixIcon: const Icon(CupertinoIcons.search, size: 18),
@@ -214,7 +212,7 @@ class _RetailCustomersScreenState extends State<RetailCustomersScreen> {
                   ? 'No customers yet'
                   : 'No matching customers',
               subtitle: _query.trim().isEmpty
-                  ? 'Tap + New to register a subscriber.'
+                  ? 'New customers are created automatically when placing a service order.'
                   : 'No customers match "${_query.trim()}".',
               action: _query.trim().isNotEmpty
                   ? NexusSecondaryButton(
@@ -227,7 +225,12 @@ class _RetailCustomersScreenState extends State<RetailCustomersScreen> {
                         _load();
                       },
                     )
-                  : null,
+                  : NexusPrimaryButton(
+                      label: 'Create Service Order',
+                      compact: true,
+                      color: NexusColors.retailAccent,
+                      onPressed: () => context.go('/retail/orders'),
+                    ),
             )
           else
             for (final customer in _customers) ...[
@@ -240,6 +243,11 @@ class _RetailCustomersScreenState extends State<RetailCustomersScreen> {
                       badges: [
                         CopyableCodeBadge(rawCode: customer.code),
                         StatusPill.forStatus(customer.status),
+                        if (customer.portalUsername != null &&
+                            customer.portalUsername!.trim().isNotEmpty)
+                          _PortalUsernameTag(
+                            username: customer.portalUsername!.trim(),
+                          ),
                       ],
                       trailing: const BentoChevronCircle(),
                     ),
@@ -251,17 +259,17 @@ class _RetailCustomersScreenState extends State<RetailCustomersScreen> {
                           width: 36,
                           height: 36,
                           decoration: BoxDecoration(
-                            color: customer.customerType == 'Corporate'
+                            color: customer.customerType != 'Individual'
                                 ? NexusColors.infoBg
                                 : NexusColors.warningBg,
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Icon(
-                            customer.customerType == 'Corporate'
+                            customer.customerType != 'Individual'
                                 ? CupertinoIcons.building_2_fill
                                 : CupertinoIcons.person_fill,
                             size: 18,
-                            color: customer.customerType == 'Corporate'
+                            color: customer.customerType != 'Individual'
                                 ? NexusColors.infoText
                                 : NexusColors.retailAccentText,
                           ),
@@ -309,71 +317,49 @@ class _RetailCustomersScreenState extends State<RetailCustomersScreen> {
     );
   }
 
+  Future<void> _handleIssuedCredentials(
+    NexusSessionController controller,
+    IssuedPortalCredentials credentials,
+  ) async {
+    if (!mounted) {
+      controller.notifyDataChanged();
+      return;
+    }
+    final refreshFuture = _onMutated();
+    showNexusToast(
+      context,
+      credentials.isReset
+          ? 'Issued new temporary password for @${credentials.username}'
+          : 'Created login @${credentials.username} for ${credentials.customerCode}',
+    );
+    await showPortalCredentialsSheet(
+      context,
+      credentials: credentials,
+      accentColor: NexusColors.retailAccent,
+    );
+    await refreshFuture;
+  }
+
   void _showCustomerDetail(CustomerModel c) {
-    final hostContext = context;
+    final controller = NexusScope.read(context);
     showNexusBottomSheet<void>(
       context,
       title: c.name,
       subtitle: '${c.code} · ${c.customerType}',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          BentoCard(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                StatusPill.forStatus(c.status),
-                const Divider(height: 20),
-                _Line('Phone', c.phone),
-                if (c.email.isNotEmpty) _Line('Email', c.email),
-                _Line('City', '${_cityLabel(c.cityCode)} (${c.cityCode})'),
-                _Line('Address', c.address),
-                if (c.contactPerson != null && c.contactPerson!.isNotEmpty)
-                  _Line('Contact', c.contactPerson!),
-                if (c.taxId != null && c.taxId!.isNotEmpty)
-                  _Line('Tax ID', c.taxId!),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-          NexusPrimaryButton(
-            label: 'Edit Customer',
-            color: NexusColors.retailAccent,
-            icon: CupertinoIcons.pencil,
-            onPressed: () {
-              Navigator.of(hostContext, rootNavigator: true).pop();
-              _showEditCustomerSheet(c);
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showNewCustomerSheet() {
-    final cityChoices = _cities.isNotEmpty ? _cities : NexusMockData.cities;
-    final controller = NexusScope.read(context);
-    showNexusBottomSheet<void>(
-      context,
-      title: 'Register New Customer',
-      subtitle: 'A customer ID is assigned automatically',
-      child: _CustomerFormSheet(
-        cities: cityChoices,
-        onSaved: (created) async {
-          if (!mounted) {
-            controller.notifyDataChanged();
-            return;
-          }
-          showNexusToast(context, 'Created customer ${created.code}');
-          await _onMutated();
+      child: _RetailCustomerDetailSheet(
+        customer: c,
+        cityLabel: _cityLabel(c.cityCode),
+        onEdit: () {
+          if (!mounted) return;
+          _showEditCustomerSheet(c);
         },
+        onCredentialsIssued: (credentials) =>
+            _handleIssuedCredentials(controller, credentials),
       ),
     );
   }
 
   void _showEditCustomerSheet(CustomerModel c) {
-    final cityChoices = _cities.isNotEmpty ? _cities : NexusMockData.cities;
     final controller = NexusScope.read(context);
     showNexusBottomSheet<void>(
       context,
@@ -381,7 +367,7 @@ class _RetailCustomersScreenState extends State<RetailCustomersScreen> {
       subtitle: c.name,
       child: _CustomerFormSheet(
         existing: c,
-        cities: cityChoices,
+        cities: _cities,
         onSaved: (updated) async {
           if (!mounted) {
             controller.notifyDataChanged();
@@ -397,12 +383,12 @@ class _RetailCustomersScreenState extends State<RetailCustomersScreen> {
 
 class _CustomerFormSheet extends StatefulWidget {
   const _CustomerFormSheet({
-    this.existing,
+    required this.existing,
     required this.cities,
     required this.onSaved,
   });
 
-  final CustomerModel? existing;
+  final CustomerModel existing;
   final List<CityModel> cities;
   final Future<void> Function(CustomerModel customer) onSaved;
 
@@ -413,6 +399,12 @@ class _CustomerFormSheet extends StatefulWidget {
 class _CustomerFormSheetState extends State<_CustomerFormSheet> {
   static final _phoneRegex = RegExp(r'^\+?[0-9]{7,15}$');
   static final _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+  static const List<String> _canonicalCustomerTypes = [
+    'Individual',
+    'Corporate',
+    'Enterprise',
+    'Government',
+  ];
 
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameCtrl;
@@ -429,41 +421,38 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
   late String _status;
   bool _saving = false;
 
-  bool get _isEdit => widget.existing != null;
-
   @override
   void initState() {
     super.initState();
     final existing = widget.existing;
-    _nameCtrl = TextEditingController(text: existing?.name ?? '');
-    _phoneCtrl = TextEditingController(text: existing?.phone ?? '');
-    _addressCtrl = TextEditingController(text: existing?.address ?? '');
-    _emailCtrl = TextEditingController(text: existing?.email ?? '');
-    _taxCtrl = TextEditingController(text: existing?.taxId ?? '');
-    _contactCtrl = TextEditingController(text: existing?.contactPerson ?? '');
+    _nameCtrl = TextEditingController(text: existing.name);
+    _phoneCtrl = TextEditingController(text: existing.phone);
+    _addressCtrl = TextEditingController(text: existing.address);
+    _emailCtrl = TextEditingController(text: existing.email);
+    _taxCtrl = TextEditingController(text: existing.taxId ?? '');
+    _contactCtrl = TextEditingController(text: existing.contactPerson ?? '');
 
     final cities = List<CityModel>.of(widget.cities);
-    if (existing != null &&
-        existing.cityCode.isNotEmpty &&
+    if (existing.cityCode.isNotEmpty &&
         !cities.any((c) => c.code == existing.cityCode)) {
       cities.add(CityModel(code: existing.cityCode, name: existing.cityCode));
     }
     _cityOptions = cities;
-    _city = existing?.cityCode.isNotEmpty == true
-        ? existing!.cityCode
-        : _cityOptions.first.code;
+    _city = existing.cityCode.isNotEmpty
+        ? existing.cityCode
+        : (_cityOptions.isNotEmpty ? _cityOptions.first.code : '');
 
-    final rawType = existing?.customerType.trim() ?? 'Individual';
+    final rawType = existing.customerType.trim();
+    final matchedType = _canonicalCustomerTypes.firstWhere(
+      (t) => t.toLowerCase() == rawType.toLowerCase(),
+      orElse: () => rawType.isEmpty ? 'Individual' : rawType,
+    );
     _typeOptions = [
-      'Individual',
-      'Corporate',
-      if (rawType.isNotEmpty &&
-          rawType != 'Individual' &&
-          rawType != 'Corporate')
-        rawType,
+      ..._canonicalCustomerTypes,
+      if (!_canonicalCustomerTypes.contains(matchedType)) matchedType,
     ];
-    _type = _typeOptions.contains(rawType) ? rawType : 'Individual';
-    _status = existing?.status.toUpperCase() == 'SUSPENDED'
+    _type = matchedType;
+    _status = existing.status.toUpperCase() == 'SUSPENDED'
         ? 'SUSPENDED'
         : 'ACTIVE';
   }
@@ -482,61 +471,53 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
   Future<void> _submit() async {
     if (_saving) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (_city.isEmpty) {
+      showNexusToast(
+        context,
+        'Select a territory city before saving.',
+        isError: true,
+      );
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     final controller = NexusScope.read(context);
     final repo = controller.repository;
-    final showCorporateFields = _type != 'Individual';
 
     setState(() => _saving = true);
     try {
-      final CustomerModel saved;
-      if (_isEdit) {
-        saved = await repo.updateCustomer(
-          widget.existing!.id,
-          name: _nameCtrl.text.trim(),
-          phone: _phoneCtrl.text.trim(),
-          address: _addressCtrl.text.trim(),
-          cityCode: _city,
-          email: _emailCtrl.text.trim().isEmpty ? null : _emailCtrl.text.trim(),
-          taxId: showCorporateFields && _taxCtrl.text.trim().isNotEmpty
-              ? _taxCtrl.text.trim()
-              : null,
-          contactPerson:
-              showCorporateFields && _contactCtrl.text.trim().isNotEmpty
-                  ? _contactCtrl.text.trim()
-                  : null,
-          customerType: _type,
-          status: _status,
-        );
-      } else {
-        saved = await repo.createCustomer(
-          name: _nameCtrl.text.trim(),
-          phone: _phoneCtrl.text.trim(),
-          address: _addressCtrl.text.trim(),
-          cityCode: _city,
-          email: _emailCtrl.text.trim().isEmpty ? null : _emailCtrl.text.trim(),
-          taxId: showCorporateFields && _taxCtrl.text.trim().isNotEmpty
-              ? _taxCtrl.text.trim()
-              : null,
-          contactPerson:
-              showCorporateFields && _contactCtrl.text.trim().isNotEmpty
-                  ? _contactCtrl.text.trim()
-                  : null,
-          customerType: _type,
-        );
-      }
+      final saved = await repo.updateCustomer(
+        widget.existing.id,
+        name: _nameCtrl.text.trim(),
+        phone: _phoneCtrl.text.trim(),
+        address: _addressCtrl.text.trim(),
+        cityCode: _city,
+        email: _emailCtrl.text.trim().isEmpty ? null : _emailCtrl.text.trim(),
+        taxId: _taxCtrl.text.trim().isNotEmpty ? _taxCtrl.text.trim() : null,
+        contactPerson: _contactCtrl.text.trim().isNotEmpty
+            ? _contactCtrl.text.trim()
+            : null,
+        customerType: _type,
+        status: _status,
+      );
       if (mounted) {
         Navigator.of(context).pop();
       }
       await widget.onSaved(saved);
-    } catch (e) {
+    } on NexusApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      final msg = e.message.trim().isNotEmpty
+          ? e.message
+          : (e.statusCode == 409
+              ? 'Phone number is already registered to another Individual customer.'
+              : 'Unable to save customer. Please check inputs.');
+      showNexusToast(context, msg, isError: true);
+    } catch (_) {
       if (!mounted) return;
       setState(() => _saving = false);
       showNexusToast(
         context,
-        e is NexusApiException
-            ? e.message
-            : 'Unable to save customer. Please check inputs.',
+        'Unable to save customer. Please check inputs.',
         isError: true,
       );
     }
@@ -544,7 +525,6 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final showCorporateFields = _type != 'Individual';
     return PopScope(
       canPop: !_saving,
       child: Form(
@@ -557,32 +537,54 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Text('Customer Type', style: NexusTextStyles.caption()),
+                  const SizedBox(height: 6),
+                  DropdownButtonFormField<String>(
+                    initialValue: _type,
+                    isExpanded: true,
+                    icon: const Icon(
+                      CupertinoIcons.chevron_up_chevron_down,
+                      size: 15,
+                      color: NexusColors.textSecondary,
+                    ),
+                    dropdownColor: NexusColors.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    items: [
+                      for (final t in _typeOptions)
+                        DropdownMenuItem(
+                          value: t,
+                          child: Text(t, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged: _saving
+                        ? null
+                        : (v) {
+                            if (v != null) setState(() => _type = v);
+                          },
+                  ),
+                  const SizedBox(height: 10),
                   NexusSegmentedPill<String>(
-                    values: _typeOptions,
-                    selected: _type,
-                    accentColor: NexusColors.retailAccentText,
-                    labelBuilder: (v) => v,
-                    onChanged: (v) {
+                    values: const ['ACTIVE', 'SUSPENDED'],
+                    selected: _status,
+                    accentColor: _status == 'ACTIVE'
+                        ? NexusColors.successText
+                        : NexusColors.dangerText,
+                    labelBuilder: (s) =>
+                        s == 'ACTIVE' ? 'Active' : 'Suspended',
+                    onChanged: (s) {
                       if (_saving) return;
-                      setState(() => _type = v);
+                      setState(() => _status = s);
                     },
                   ),
-                  if (_isEdit) ...[
-                    const SizedBox(height: 10),
-                    NexusSegmentedPill<String>(
-                      values: const ['ACTIVE', 'SUSPENDED'],
-                      selected: _status,
-                      accentColor: _status == 'ACTIVE'
-                          ? NexusColors.successText
-                          : NexusColors.dangerText,
-                      labelBuilder: (s) =>
-                          s == 'ACTIVE' ? 'Active' : 'Suspended',
-                      onChanged: (s) {
-                        if (_saving) return;
-                        setState(() => _status = s);
-                      },
+                  const SizedBox(height: 6),
+                  Text(
+                    'Suspended customers cannot place new service orders.',
+                    style: NexusTextStyles.caption(
+                      color: _status == 'SUSPENDED'
+                          ? NexusColors.warningText
+                          : NexusColors.textSecondary,
                     ),
-                  ],
+                  ),
                   const SizedBox(height: 12),
                   Text('Subscriber Name', style: NexusTextStyles.caption()),
                   const SizedBox(height: 6),
@@ -625,35 +627,56 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
                       return null;
                     },
                   ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Must be unique for Individual customers.',
+                    style: NexusTextStyles.caption(),
+                  ),
                   const SizedBox(height: 10),
                   Text('Territory City', style: NexusTextStyles.caption()),
                   const SizedBox(height: 6),
-                  DropdownButtonFormField<String>(
-                    initialValue: _city,
-                    isExpanded: true,
-                    icon: const Icon(
-                      CupertinoIcons.chevron_up_chevron_down,
-                      size: 15,
-                      color: NexusColors.textSecondary,
-                    ),
-                    dropdownColor: NexusColors.surface,
-                    borderRadius: BorderRadius.circular(14),
-                    items: [
-                      for (final c in _cityOptions)
-                        DropdownMenuItem(
-                          value: c.code,
-                          child: Text(
-                            '${c.code} · ${c.name}',
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                  if (_cityOptions.isEmpty)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: NexusColors.warningBg,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Text(
+                        'No territory cities available.',
+                        style: NexusTextStyles.caption(
+                          color: NexusColors.warningText,
                         ),
-                    ],
-                    onChanged: _saving
-                        ? null
-                        : (v) {
-                            if (v != null) setState(() => _city = v);
-                          },
-                  ),
+                      ),
+                    )
+                  else
+                    DropdownButtonFormField<String>(
+                      initialValue: _city,
+                      isExpanded: true,
+                      icon: const Icon(
+                        CupertinoIcons.chevron_up_chevron_down,
+                        size: 15,
+                        color: NexusColors.textSecondary,
+                      ),
+                      dropdownColor: NexusColors.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      items: [
+                        for (final c in _cityOptions)
+                          DropdownMenuItem(
+                            value: c.code,
+                            child: Text(
+                              '${c.code} · ${c.name}',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: _saving
+                          ? null
+                          : (v) {
+                              if (v != null) setState(() => _city = v);
+                            },
+                    ),
                   const SizedBox(height: 10),
                   Text('Address', style: NexusTextStyles.caption()),
                   const SizedBox(height: 6),
@@ -685,15 +708,11 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
                     enabled: !_saving,
                     maxLength: 160,
                     keyboardType: TextInputType.emailAddress,
-                    textInputAction: showCorporateFields
-                        ? TextInputAction.next
-                        : TextInputAction.done,
+                    textInputAction: TextInputAction.next,
                     decoration: const InputDecoration(
                       hintText: 'subscriber@example.com',
                       counterText: '',
                     ),
-                    onFieldSubmitted:
-                        showCorporateFields ? null : (_) => _submit(),
                     validator: (v) {
                       final trimmed = (v ?? '').trim();
                       if (trimmed.length > 160) {
@@ -706,52 +725,397 @@ class _CustomerFormSheetState extends State<_CustomerFormSheet> {
                       return null;
                     },
                   ),
-                  if (showCorporateFields) ...[
-                    const SizedBox(height: 10),
-                    Text('Contact Person (Optional)',
-                        style: NexusTextStyles.caption()),
-                    const SizedBox(height: 6),
-                    TextFormField(
-                      controller: _contactCtrl,
-                      enabled: !_saving,
-                      maxLength: 120,
-                      textInputAction: TextInputAction.next,
-                      decoration: const InputDecoration(
-                        hintText: 'Primary representative',
-                        counterText: '',
-                      ),
+                  const SizedBox(height: 10),
+                  Text('Contact Person (Optional)',
+                      style: NexusTextStyles.caption()),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: _contactCtrl,
+                    enabled: !_saving,
+                    maxLength: 120,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      hintText: 'Primary representative',
+                      counterText: '',
                     ),
-                    const SizedBox(height: 10),
-                    Text('Tax ID (Optional)', style: NexusTextStyles.caption()),
-                    const SizedBox(height: 6),
-                    TextFormField(
-                      controller: _taxCtrl,
-                      enabled: !_saving,
-                      maxLength: 32,
-                      textInputAction: TextInputAction.done,
-                      decoration: const InputDecoration(
-                        hintText: 'Enterprise tax registration',
-                        counterText: '',
-                      ),
-                      onFieldSubmitted: (_) => _submit(),
+                  ),
+                  const SizedBox(height: 10),
+                  Text('Tax ID (Optional)', style: NexusTextStyles.caption()),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: _taxCtrl,
+                    enabled: !_saving,
+                    maxLength: 32,
+                    textInputAction: TextInputAction.done,
+                    decoration: const InputDecoration(
+                      hintText: 'Enterprise tax registration',
+                      counterText: '',
                     ),
-                  ],
+                    onFieldSubmitted: (_) => _submit(),
+                  ),
                 ],
               ),
             ),
             const SizedBox(height: 14),
             NexusPrimaryButton(
-              label: _saving
-                  ? 'Saving...'
-                  : _isEdit
-                      ? 'Save Changes'
-                      : 'Save Customer Profile',
+              label: _saving ? 'Saving...' : 'Save Changes',
               color: NexusColors.retailAccent,
               isLoading: _saving,
               onPressed: _saving ? null : _submit,
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _RetailCustomerDetailSheet extends StatefulWidget {
+  const _RetailCustomerDetailSheet({
+    required this.customer,
+    required this.cityLabel,
+    required this.onEdit,
+    required this.onCredentialsIssued,
+  });
+
+  final CustomerModel customer;
+  final String cityLabel;
+  final VoidCallback onEdit;
+  final Future<void> Function(IssuedPortalCredentials credentials)
+      onCredentialsIssued;
+
+  @override
+  State<_RetailCustomerDetailSheet> createState() =>
+      _RetailCustomerDetailSheetState();
+}
+
+class _RetailCustomerDetailSheetState
+    extends State<_RetailCustomerDetailSheet> {
+  bool _busy = false;
+  bool _confirmingReset = false;
+
+  Future<void> _createLogin() async {
+    if (_busy) return;
+    final repo = NexusScope.read(context).repository;
+    setState(() => _busy = true);
+    try {
+      final issued = await repo.provisionCustomerPortalLogin(widget.customer.id);
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+      await widget.onCredentialsIssued(
+        IssuedPortalCredentials(
+          customerCode: issued.customerCode,
+          customerName: widget.customer.name,
+          username: issued.username,
+          temporaryPassword: issued.temporaryPassword,
+          isReset: false,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      showNexusToast(
+        context,
+        e is NexusApiException
+            ? e.message
+            : 'Unable to create customer login. Please try again.',
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _resetPassword() async {
+    if (_busy) return;
+    final repo = NexusScope.read(context).repository;
+    setState(() => _busy = true);
+    try {
+      final reset = await repo.resetCustomerPortalPassword(widget.customer.id);
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+      await widget.onCredentialsIssued(
+        IssuedPortalCredentials(
+          customerCode: reset.customerCode,
+          customerName: widget.customer.name,
+          username: reset.username,
+          temporaryPassword: reset.temporaryPassword,
+          isReset: true,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _confirmingReset = false;
+      });
+      showNexusToast(
+        context,
+        e is NexusApiException
+            ? e.message
+            : 'Unable to reset temporary password. Please try again.',
+        isError: true,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.customer;
+    final isActive = c.status.toUpperCase() == 'ACTIVE';
+    final username = c.portalUsername?.trim();
+    final hasLogin = username != null && username.isNotEmpty;
+    final showCreateLogin = isActive && !hasLogin;
+
+    return PopScope(
+      canPop: !_busy,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          BentoCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    CopyableCodeBadge(rawCode: c.code),
+                    StatusPill.forStatus(c.status),
+                  ],
+                ),
+                const Divider(height: 20),
+                _Line('Phone', c.phone),
+                if (c.email.isNotEmpty) _Line('Email', c.email),
+                _Line('City', '${widget.cityLabel} (${c.cityCode})'),
+                _Line('Address', c.address),
+                if (c.contactPerson != null && c.contactPerson!.isNotEmpty)
+                  _Line('Contact', c.contactPerson!),
+                if (c.taxId != null && c.taxId!.isNotEmpty)
+                  _Line('Tax ID', c.taxId!),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          BentoCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      CupertinoIcons.person_crop_circle_badge_checkmark,
+                      size: 18,
+                      color: NexusColors.retailAccentText,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Customer Login',
+                        style: NexusTextStyles.cardTitle(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (hasLogin) ...[
+                  CopyableCodeBadge(
+                    rawCode: username,
+                    displayCode: '@$username',
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: c.portalPasswordChangedByUser
+                              ? NexusColors.successText
+                              : NexusColors.warningText,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          c.portalPasswordChangedByUser
+                              ? 'Custom password'
+                              : 'Temporary password',
+                          style: NexusTextStyles.caption(
+                            color: c.portalPasswordChangedByUser
+                                ? NexusColors.successText
+                                : NexusColors.warningText,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (isActive && !c.portalPasswordChangedByUser) ...[
+                    const SizedBox(height: 12),
+                    if (_confirmingReset)
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: NexusColors.warningBg,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color:
+                                NexusColors.warningText.withValues(alpha: 0.28),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Reset Temporary Password?',
+                              style: NexusTextStyles.bodyMedium(
+                                color: NexusColors.warningText,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'The previous temporary password stops working immediately and active sessions will be signed out.',
+                              style: NexusTextStyles.caption(
+                                color: NexusColors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            NexusPrimaryButton(
+                              label: _busy
+                                  ? 'Resetting Password...'
+                                  : 'Confirm Password Reset',
+                              color: NexusColors.retailAccent,
+                              compact: true,
+                              isLoading: _busy,
+                              onPressed: _busy ? null : _resetPassword,
+                            ),
+                            const SizedBox(height: 8),
+                            NexusSecondaryButton(
+                              label: 'Cancel',
+                              compact: true,
+                              onPressed: _busy
+                                  ? null
+                                  : () =>
+                                      setState(() => _confirmingReset = false),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      NexusSecondaryButton(
+                        label: 'Reset Password',
+                        icon: CupertinoIcons.refresh,
+                        foregroundColor: NexusColors.retailAccentText,
+                        compact: true,
+                        onPressed: _busy
+                            ? null
+                            : () => setState(() => _confirmingReset = true),
+                      ),
+                  ] else if (isActive && c.portalPasswordChangedByUser) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Customer set their own password. Only Admin can reset it.',
+                      style: NexusTextStyles.caption(),
+                    ),
+                  ],
+                ] else ...[
+                  Text('No login yet', style: NexusTextStyles.caption()),
+                  if (showCreateLogin) ...[
+                    const SizedBox(height: 10),
+                    NexusPrimaryButton(
+                      label: _busy ? 'Creating Login...' : 'Create Login',
+                      color: NexusColors.retailAccent,
+                      icon: CupertinoIcons.person_badge_plus,
+                      compact: true,
+                      isLoading: _busy,
+                      onPressed: _busy ? null : _createLogin,
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Reactivate this customer to create a login.',
+                      style: NexusTextStyles.caption(),
+                    ),
+                  ],
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (showCreateLogin)
+            NexusSecondaryButton(
+              label: 'Edit Customer',
+              foregroundColor: NexusColors.retailAccentText,
+              icon: CupertinoIcons.pencil,
+              onPressed: _busy
+                  ? null
+                  : () {
+                      Navigator.of(context).pop();
+                      widget.onEdit();
+                    },
+            )
+          else
+            NexusPrimaryButton(
+              label: 'Edit Customer',
+              color: NexusColors.retailAccent,
+              icon: CupertinoIcons.pencil,
+              onPressed: _busy
+                  ? null
+                  : () {
+                      Navigator.of(context).pop();
+                      widget.onEdit();
+                    },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PortalUsernameTag extends StatelessWidget {
+  const _PortalUsernameTag({required this.username});
+
+  final String username;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: NexusColors.infoBg,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: NexusColors.infoText.withValues(alpha: 0.16),
+          width: 0.75,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            CupertinoIcons.person_crop_circle,
+            size: 12,
+            color: NexusColors.infoText,
+          ),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              '@$username',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: NexusTextStyles.monoCode(
+                fontSize: 11.5,
+                color: NexusColors.infoText,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

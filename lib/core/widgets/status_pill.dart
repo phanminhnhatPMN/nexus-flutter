@@ -65,12 +65,6 @@ class StatusPill extends StatelessWidget {
           backgroundColor: NexusColors.warningBg,
           showDot: true,
         ),
-      'NeedsReconciliation' => const StatusPill(
-          label: 'Needs Review',
-          textColor: NexusColors.warningText,
-          backgroundColor: NexusColors.warningBg,
-          showDot: true,
-        ),
       'PendingInitialBilling' => const StatusPill(
           label: 'Deposit Review',
           textColor: NexusColors.neutralPurpleText,
@@ -117,15 +111,10 @@ class StatusPill extends StatelessWidget {
           backgroundColor: NexusColors.warningBg,
           showDot: true,
         ),
-      'Feasible' ||
-      'PartiallyPaid' ||
-      'PartiallyCollected' =>
-        StatusPill(
-          label: normalized == 'PartiallyPaid'
-              ? 'Partially Paid'
-              : normalized == 'PartiallyCollected'
-                  ? 'Partially Collected'
-                  : normalized,
+      'Feasible' || 'PartiallyCollected' => StatusPill(
+          label: normalized == 'PartiallyCollected'
+              ? 'Partially Collected'
+              : normalized,
           textColor: NexusColors.infoText,
           backgroundColor: NexusColors.infoBg,
           showDot: true,
@@ -135,6 +124,7 @@ class StatusPill extends StatelessWidget {
       'Suspended' ||
       'Deactivated' ||
       'PermanentlyInactive' ||
+      'Terminated' ||
       'Cancelled' ||
       'Rejected' ||
       'RejectedForResurvey' ||
@@ -144,7 +134,7 @@ class StatusPill extends StatelessWidget {
         StatusPill(
           label: switch (normalized) {
             'NotFeasible' => 'Not Feasible',
-            'PermanentlyInactive' => 'Perm. Inactive',
+            'PermanentlyInactive' => 'Terminated',
             'RejectedForResurvey' => 'Re-Survey Needed',
             'RejectedForRework' => 'Rework Needed',
             'SUSPENDED' => 'Suspended',
@@ -154,17 +144,18 @@ class StatusPill extends StatelessWidget {
           backgroundColor: NexusColors.dangerBg,
           showDot: true,
         ),
-      'TemporarilyInactive' ||
+      'TemporarilyInactive' => const StatusPill(
+          label: 'Suspended',
+          textColor: NexusColors.warningText,
+          backgroundColor: NexusColors.warningBg,
+          showDot: true,
+        ),
       'RolledOver' ||
       'Waived' ||
       'Refunded' ||
       'Closed' =>
         StatusPill(
-          label: normalized == 'TemporarilyInactive'
-              ? 'Temp. Inactive'
-              : normalized == 'RolledOver'
-                  ? 'Rolled Over'
-                  : normalized,
+          label: normalized == 'RolledOver' ? 'Rolled Over' : normalized,
           textColor: NexusColors.neutralPurpleText,
           backgroundColor: NexusColors.neutralPurpleBg,
         ),

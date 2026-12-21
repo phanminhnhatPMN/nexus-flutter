@@ -121,6 +121,10 @@ void main() {
         '/retail/orders',
       );
       expect(
+        mapNotificationRouteToMobile('/retail/billing', NexusRole.retail),
+        '/retail/collections',
+      );
+      expect(
         mapNotificationRouteToMobile(
           '/technical/assessments/B0000000002',
           NexusRole.technical,
@@ -171,6 +175,13 @@ void main() {
       );
       expect(
         mapNotificationRouteToMobile(
+          '/tech-lead/lifecycle',
+          NexusRole.techLead,
+        ),
+        '/techlead/lifecycle',
+      );
+      expect(
+        mapNotificationRouteToMobile(
           '/billing/confirmations',
           NexusRole.billing,
         ),
@@ -179,6 +190,17 @@ void main() {
       expect(
         mapNotificationRouteToMobile('/admin/plan-changes', NexusRole.admin),
         '/admin/catalog?tab=plan-changes',
+      );
+      expect(
+        mapNotificationRouteToMobile(
+          '/admin/lifecycle-requests',
+          NexusRole.admin,
+        ),
+        '/admin/catalog?tab=lifecycle',
+      );
+      expect(
+        mapNotificationRouteToMobile('/admin/customers', NexusRole.admin),
+        '/admin/directory',
       );
       expect(
         mapNotificationRouteToMobile('/admin/purchases', NexusRole.admin),
@@ -359,21 +381,17 @@ void main() {
       await tester.pumpWidget(
         NexusApp(
           repository: repo,
-          initialLocation: '/public/home',
+          initialLocation: '/auth/login',
           enablePushNotifications: false,
         ),
       );
       await tester.pumpAndSettle();
 
-      // Hidden when anonymous.
+      // Hidden when anonymous on the Login root screen.
       expect(find.byIcon(CupertinoIcons.bell), findsNothing);
       expect(find.byIcon(CupertinoIcons.bell_fill), findsNothing);
 
-      // Sign in as Customer via Account avatar -> Sign In -> Customer tile.
-      await tester.tap(find.byTooltip('Account'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Sign In').first);
-      await tester.pumpAndSettle();
+      // Sign in as Customer directly from the Quick Demo tile.
       await tester.tap(find.text('Customer'));
       await tester.pumpAndSettle();
 
@@ -394,14 +412,10 @@ void main() {
       expect(find.byIcon(CupertinoIcons.bell), findsOneWidget);
       expect(find.byIcon(CupertinoIcons.bell_fill), findsNothing);
 
-      // Switch to Retail Orders (has trailing `+ New Order` pill alongside Bell + Avatar).
+      // Sign out straight back to Login, then switch to Retail Orders (has trailing `+ New Order` pill alongside Bell + Avatar).
       await tester.tap(find.byTooltip('Account'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Sign Out'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Account'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Sign In').first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Retail'));
       await tester.pumpAndSettle();

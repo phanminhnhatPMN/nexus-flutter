@@ -8,16 +8,12 @@ import 'package:app_nexus_service/features/admin/admin_catalog_screen.dart';
 import 'package:app_nexus_service/features/admin/admin_directory_screen.dart';
 import 'package:app_nexus_service/features/admin/admin_overview_screen.dart';
 import 'package:app_nexus_service/features/auth/login_screen.dart';
-import 'package:app_nexus_service/features/auth/register_screen.dart';
 import 'package:app_nexus_service/features/billing/billing_accounts_screen.dart';
 import 'package:app_nexus_service/features/billing/billing_confirmations_screen.dart';
 import 'package:app_nexus_service/features/billing/billing_deposits_screen.dart';
 import 'package:app_nexus_service/features/customer/customer_bills_screen.dart';
 import 'package:app_nexus_service/features/customer/customer_orders_screen.dart';
 import 'package:app_nexus_service/features/customer/customer_overview_screen.dart';
-import 'package:app_nexus_service/features/public/public_home_screen.dart';
-import 'package:app_nexus_service/features/public/public_plans_screen.dart';
-import 'package:app_nexus_service/features/public/public_track_screen.dart';
 import 'package:app_nexus_service/features/retail/retail_collections_screen.dart';
 import 'package:app_nexus_service/features/retail/retail_customers_screen.dart';
 import 'package:app_nexus_service/features/retail/retail_orders_screen.dart';
@@ -54,13 +50,7 @@ GoRouter createAppRouter(
       if (path.isEmpty || path == '/') {
         return controller.isAuthenticated
             ? controller.role.defaultRoute
-            : '/public/home';
-      }
-      if (path.startsWith('/public')) {
-        if (!controller.isRestoringSession) {
-          controller.clearPendingDeepLink();
-        }
-        return null;
+            : '/auth/login';
       }
       if (path == '/splash') {
         return null;
@@ -82,9 +72,12 @@ GoRouter createAppRouter(
       }
       final expectedRole = requiredRoleForPath(path);
       if (expectedRole == null) {
+        if (!controller.isRestoringSession) {
+          controller.clearPendingDeepLink();
+        }
         return controller.isAuthenticated
             ? controller.role.defaultRoute
-            : '/public/home';
+            : '/auth/login';
       }
       if (!controller.isAuthenticated) {
         controller.setPendingDeepLink(path);
@@ -107,7 +100,7 @@ GoRouter createAppRouter(
     errorBuilder: (context, state) {
       final target = controller.isAuthenticated
           ? controller.role.defaultRoute
-          : '/public/home';
+          : '/auth/login';
       return _RouteFallbackRedirect(target: target);
     },
     routes: [
@@ -120,55 +113,13 @@ GoRouter createAppRouter(
             FadeTransition(opacity: animation, child: child),
       ),
     ),
-    // Auth standalone routes
+    // Auth standalone route
     GoRoute(
       path: '/auth/login',
       builder: (context, state) => const LoginScreen(),
     ),
-    GoRoute(
-      path: '/auth/register',
-      builder: (context, state) => const RegisterScreen(),
-    ),
 
-    // 1. Public Shell
-    StatefulShellRoute.indexedStack(
-      builder: (context, state, shell) => NexusRoleScaffold(
-        body: shell,
-        accentColor: NexusRole.public.accent,
-        currentIndex: shell.currentIndex,
-        onTap: (i) => shell.goBranch(i, initialLocation: i == shell.currentIndex),
-        items: const [
-          LiquidGlassTabItem(
-            label: 'Home',
-            icon: CupertinoIcons.house,
-            activeIcon: CupertinoIcons.house_fill,
-          ),
-          LiquidGlassTabItem(
-            label: 'Plans',
-            icon: CupertinoIcons.square_grid_2x2,
-            activeIcon: CupertinoIcons.square_grid_2x2_fill,
-          ),
-          LiquidGlassTabItem(
-            label: 'Track',
-            icon: CupertinoIcons.search,
-            activeIcon: CupertinoIcons.search_circle_fill,
-          ),
-        ],
-      ),
-      branches: [
-        StatefulShellBranch(routes: [
-          GoRoute(path: '/public/home', builder: (_, _) => const PublicHomeScreen()),
-        ]),
-        StatefulShellBranch(routes: [
-          GoRoute(path: '/public/plans', builder: (_, _) => const PublicPlansScreen()),
-        ]),
-        StatefulShellBranch(routes: [
-          GoRoute(path: '/public/track', builder: (_, _) => const PublicTrackScreen()),
-        ]),
-      ],
-    ),
-
-    // 2. Customer Shell
+    // 1. Customer Shell
     StatefulShellRoute.indexedStack(
       builder: (context, state, shell) => NexusRoleScaffold(
         body: shell,

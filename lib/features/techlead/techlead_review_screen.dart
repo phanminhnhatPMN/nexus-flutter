@@ -8,9 +8,10 @@ import 'package:app_nexus_service/core/widgets/bento_card.dart';
 import 'package:app_nexus_service/core/widgets/nexus_sheet_helpers.dart';
 import 'package:app_nexus_service/core/widgets/page_header.dart';
 import 'package:app_nexus_service/core/widgets/status_pill.dart';
+import 'package:app_nexus_service/features/shared/order_detail_sheet.dart';
 import 'package:app_nexus_service/features/shared/workflow_evidence_widgets.dart';
 
-/// Tech-Lead Survey Review Queue (`SurveySubmitted` -> `PendingFinalBilling`, re-survey, or closed).
+/// Tech-Lead Technical Survey Review Queue (`SurveySubmitted` -> Billing dispatch, re-survey, or closed).
 class TechLeadReviewScreen extends StatefulWidget {
   const TechLeadReviewScreen({super.key});
 
@@ -19,13 +20,28 @@ class TechLeadReviewScreen extends StatefulWidget {
 }
 
 class _TechLeadReviewScreenState extends State<TechLeadReviewScreen> {
+  final _searchController = TextEditingController();
+  String _query = '';
   List<OrderWorkflowModel> _orders = const [];
+  Map<String, String> _cityNames = const {};
   bool _loading = true;
   String? _error;
   int _loadSeq = 0;
   int? _lastDataVersion;
   String? _lastUsername;
   bool _scheduledLoad = false;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  String _resolveCityName(String cityCode) {
+    final live = _cityNames[cityCode];
+    if (live != null && live.isNotEmpty) return '$live ($cityCode)';
+    return 'City $cityCode';
+  }
 
   @override
   void didChangeDependencies() {
@@ -38,11 +54,18 @@ class _TechLeadReviewScreenState extends State<TechLeadReviewScreen> {
       _lastUsername = username;
       _lastDataVersion = version;
       _loadSeq++;
-      if (_orders.isNotEmpty || _loading || _error != null) {
+      if (_orders.isNotEmpty ||
+          _cityNames.isNotEmpty ||
+          _query.isNotEmpty ||
+          _loading ||
+          _error != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
+          _searchController.clear();
           setState(() {
             _orders = const [];
+            _cityNames = const {};
+            _query = '';
             _loading = false;
             _error = null;
           });
@@ -61,8 +84,11 @@ class _TechLeadReviewScreenState extends State<TechLeadReviewScreen> {
           _scheduledLoad = false;
           if (!mounted) return;
           if (userChanged) {
+            _searchController.clear();
             setState(() {
               _orders = const [];
+              _cityNames = const {};
+              _query = '';
               _loading = true;
               _error = null;
             });
@@ -87,10 +113,21 @@ class _TechLeadReviewScreenState extends State<TechLeadReviewScreen> {
     }
     try {
       final repo = controller.repository;
-      final list = await repo.listTechLeadWorkflowQueue(stage: 'surveys');
+      final results = await Future.wait([
+        repo.listTechLeadWorkflowQueue(stage: 'surveys'),
+        if (_cityNames.isEmpty)
+          repo.listCities().catchError((_) => const <CityModel>[])
+        else
+          Future.value(const <CityModel>[]),
+      ]);
       if (!mounted || seq != _loadSeq) return;
+      final list = results[0] as List<OrderWorkflowModel>;
+      final cities = results[1] as List<CityModel>;
       setState(() {
         _orders = list;
+        if (cities.isNotEmpty) {
+          _cityNames = {for (final c in cities) c.code: c.name};
+        }
         _loading = false;
         _error = null;
       });
@@ -103,19 +140,27 @@ class _TechLeadReviewScreenState extends State<TechLeadReviewScreen> {
     }
   }
 
+  void _openHistory(OrderWorkflowModel order) {
+    showOrderDetailSheet(
+      context,
+      order.order,
+      fetchLiveDetail: true,
+      hidePricing: true,
+    );
+  }
+
   void _openReviewSheet(OrderWorkflowModel order) {
     final rootOverlay = Overlay.maybeOf(context, rootOverlay: true);
     showNexusBottomSheet<void>(
       context,
-      title: 'Review & Price',
+      title: 'Review Survey',
       subtitle: '${order.code} · ${order.customerName}',
       child: _SurveyReviewSheet(
         order: order,
+        cityName: _resolveCityName(order.cityCode),
         onReviewed: (decision, updated) {
           final msg = switch (decision) {
-            'Approved' => updated.additionalChargeTotal > 0
-                ? 'Approved · Moved to Final Payment'
-                : 'Approved (\$0 extra) · Ready for Installation',
+            'Approved' => 'Approved ${updated.code} · Sent to Billing',
             'RejectedForResurvey' => 'Sent ${updated.code} back for re-survey',
             _ => 'Marked ${updated.code} as not feasible',
           };
@@ -134,15 +179,61 @@ class _TechLeadReviewScreenState extends State<TechLeadReviewScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final needle = _query.trim().toLowerCase();
+    final filtered = needle.isEmpty
+        ? _orders
+        : _orders.where((o) {
+            return o.code.toLowerCase().contains(needle) ||
+                o.customerName.toLowerCase().contains(needle) ||
+                o.address.toLowerCase().contains(needle) ||
+                o.planName.toLowerCase().contains(needle);
+          }).toList();
+
     return WorkflowRefreshScrollBody(
       onRefresh: _loadQueue,
       accentColor: NexusColors.techLeadAccent,
       children: [
         const NexusPageHeader(
           title: 'Review',
-          subtitle: 'Survey Pricing & Feasibility',
+          subtitle: 'Technical Survey & Feasibility',
           role: NexusRole.techLead,
         ),
+        if (!_loading && _error == null && _orders.isNotEmpty) ...[
+          BentoCard(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+            child: TextField(
+              controller: _searchController,
+              maxLength: 120,
+              textInputAction: TextInputAction.search,
+              onChanged: (value) => setState(() => _query = value),
+              onSubmitted: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+              decoration: InputDecoration(
+                filled: false,
+                fillColor: Colors.transparent,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                counterText: '',
+                contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                hintText: 'Search order, customer, address, plan...',
+                prefixIcon: const Icon(CupertinoIcons.search, size: 18),
+                suffixIcon: _query.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(
+                          CupertinoIcons.clear_circled_solid,
+                          size: 18,
+                        ),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _query = '');
+                        },
+                      )
+                    : null,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         if (_loading)
           const BentoLoadingCard()
         else if (_error != null)
@@ -158,13 +249,31 @@ class _TechLeadReviewScreenState extends State<TechLeadReviewScreen> {
             iconBackground: NexusColors.techLeadAccent.withValues(alpha: 0.12),
             title: 'No submitted surveys waiting for Tech-Lead review.',
             subtitle:
-                'Field surveys appear here once submitted for pricing and approval.',
+                'Field surveys appear here once submitted for technical approval.',
+          )
+        else if (filtered.isEmpty)
+          BentoEmptyCard(
+            icon: CupertinoIcons.search,
+            iconColor: NexusColors.techLeadAccent,
+            iconBackground: NexusColors.techLeadAccent.withValues(alpha: 0.12),
+            title: 'No matching surveys',
+            subtitle: 'No pending survey reviews match "${_query.trim()}".',
+            action: NexusSecondaryButton(
+              label: 'Clear Search',
+              compact: true,
+              foregroundColor: NexusColors.techLeadAccent,
+              onPressed: () {
+                _searchController.clear();
+                setState(() => _query = '');
+              },
+            ),
           )
         else
-          for (final order in _orders) ...[
+          for (final order in filtered) ...[
             _ReviewQueueCard(
               order: order,
               onTap: () => _openReviewSheet(order),
+              onViewHistory: () => _openHistory(order),
             ),
             const SizedBox(height: 12),
           ],
@@ -177,27 +286,20 @@ class _ReviewQueueCard extends StatelessWidget {
   const _ReviewQueueCard({
     required this.order,
     required this.onTap,
+    required this.onViewHistory,
   });
 
   final OrderWorkflowModel order;
   final VoidCallback onTap;
+  final VoidCallback onViewHistory;
 
   @override
   Widget build(BuildContext context) {
     final survey = order.latestSurvey;
-    final proposedMatTotal = survey?.materials.fold<double>(
-          0,
-          (sum, m) => sum + roundUsd(m.quantity * m.unitPrice),
-        ) ??
-        0.0;
-    final proposedSubtotal = roundUsd(
-      (survey?.proposedEquipmentFee ?? 0) +
-          (survey?.proposedInstallationFee ?? 0) +
-          proposedMatTotal,
-    );
-    final proposedTax = computeNexusServiceTax(proposedSubtotal);
-    final proposedTotal = roundUsd(proposedSubtotal + proposedTax);
     final matCount = survey?.materials.length ?? 0;
+    final equipmentLabel = order.requestedProductName ??
+        survey?.recommendedProductName ??
+        'No equipment required';
 
     return BentoCard(
       onTap: onTap,
@@ -232,65 +334,73 @@ class _ReviewQueueCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 10),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          Text(order.customerName, style: NexusTextStyles.sectionTitle()),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      order.customerName,
-                      style: NexusTextStyles.sectionTitle(),
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        CopyableCodeBadge(rawCode: order.code, label: 'Order'),
-                      ],
-                    ),
-                  ],
+              CopyableCodeBadge(rawCode: order.code, label: 'Order'),
+              if (survey?.distanceMeters != null)
+                StatusPill(
+                  label: '${formatQuantity(survey!.distanceMeters!)} m',
+                  textColor: NexusColors.techLeadAccent,
+                  backgroundColor:
+                      NexusColors.techLeadAccent.withValues(alpha: 0.10),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text('Est. Total', style: NexusTextStyles.caption()),
-                  const SizedBox(height: 2),
-                  Text(
-                    formatUsd(proposedTotal),
-                    style: NexusTextStyles.metricHero(
-                      fontSize: 18,
-                      color: NexusColors.techLeadAccent,
-                    ),
-                  ),
-                  Text(
-                    'incl. 12.24% tax',
-                    style: NexusTextStyles.caption(
-                      color: NexusColors.textTertiary,
-                    ).copyWith(fontSize: 10.5),
-                  ),
-                ],
-              ),
             ],
           ),
           const SizedBox(height: 8),
           Text(
-            '${order.planName} · ${matCount == 1 ? '1 material' : '$matCount materials'}',
-            style: NexusTextStyles.caption(),
-            maxLines: 2,
+            '${order.planName} · $equipmentLabel',
+            style: NexusTextStyles.caption(
+              color: NexusColors.textSecondary,
+            ).copyWith(fontWeight: FontWeight.w600),
+            maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
+          if (survey != null) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                _CheckBadge('Distance', survey.distanceOk),
+                _CheckBadge('Server', survey.serverAvailable),
+                if (survey.landlineFeasible != null)
+                  _CheckBadge('Landline', survey.landlineFeasible!),
+                if (matCount > 0)
+                  StatusPill(
+                    label: matCount == 1 ? '1 material' : '$matCount materials',
+                    textColor: NexusColors.textSecondary,
+                    backgroundColor: NexusColors.surfaceMuted,
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 12),
-          NexusPrimaryButton(
-            label: 'Review & Price',
-            compact: true,
-            color: NexusColors.techLeadAccent,
-            icon: CupertinoIcons.doc_checkmark_fill,
-            onPressed: onTap,
+          Row(
+            children: [
+              Expanded(
+                child: NexusPrimaryButton(
+                  label: 'Review Survey',
+                  compact: true,
+                  color: NexusColors.techLeadAccent,
+                  icon: CupertinoIcons.doc_checkmark_fill,
+                  onPressed: onTap,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: NexusSecondaryButton(
+                  label: 'View History',
+                  compact: true,
+                  foregroundColor: NexusColors.techLeadAccent,
+                  onPressed: onViewHistory,
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -301,10 +411,12 @@ class _ReviewQueueCard extends StatelessWidget {
 class _SurveyReviewSheet extends StatefulWidget {
   const _SurveyReviewSheet({
     required this.order,
+    required this.cityName,
     required this.onReviewed,
   });
 
   final OrderWorkflowModel order;
+  final String cityName;
   final void Function(String decision, OrderWorkflowModel updated) onReviewed;
 
   @override
@@ -314,10 +426,7 @@ class _SurveyReviewSheet extends StatefulWidget {
 class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
   late String _decision; // Approved | RejectedForResurvey | NotFeasible
   late final bool _canApprove;
-  late final TextEditingController _equipFeeController;
-  late final TextEditingController _installFeeController;
   final _reviewNoteController = TextEditingController();
-  final List<_MaterialEditControllers> _materialControllers = [];
   bool _submitting = false;
 
   @override
@@ -331,59 +440,12 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
         survey.serverAvailable &&
         (!needsLandline || survey.landlineFeasible == true);
     _decision = _canApprove ? 'Approved' : 'NotFeasible';
-
-    _equipFeeController = TextEditingController(
-      text: (survey?.proposedEquipmentFee ?? 0).toStringAsFixed(2),
-    )..addListener(_refreshTotals);
-    _installFeeController = TextEditingController(
-      text: (survey?.proposedInstallationFee ?? 0).toStringAsFixed(2),
-    )..addListener(_refreshTotals);
-
-    if (survey != null) {
-      for (final m in survey.materials) {
-        final qtyCtrl = TextEditingController(
-          text: _formatQty(m.quantity),
-        )..addListener(_refreshTotals);
-        final priceCtrl = TextEditingController(
-          text: m.unitPrice.toStringAsFixed(2),
-        )..addListener(_refreshTotals);
-        _materialControllers.add(
-          _MaterialEditControllers(
-            item: m,
-            qtyController: qtyCtrl,
-            priceController: priceCtrl,
-          ),
-        );
-      }
-    }
-  }
-
-  String _formatQty(double v) =>
-      v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
-
-  void _refreshTotals() {
-    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    _equipFeeController.removeListener(_refreshTotals);
-    _installFeeController.removeListener(_refreshTotals);
-    _equipFeeController.dispose();
-    _installFeeController.dispose();
     _reviewNoteController.dispose();
-    for (final c in _materialControllers) {
-      c.qtyController.removeListener(_refreshTotals);
-      c.priceController.removeListener(_refreshTotals);
-      c.dispose();
-    }
     super.dispose();
-  }
-
-  double _parseNonNeg(TextEditingController ctrl) {
-    final val = double.tryParse(ctrl.text.trim());
-    if (val == null || !val.isFinite || val < 0) return 0;
-    return val;
   }
 
   Future<void> _submit() async {
@@ -410,67 +472,13 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
       return;
     }
 
-    var approvedEquip = 0.0;
-    var approvedInstall = 0.0;
-    final overrides = <ReviewSurveyMaterialOverride>[];
-
-    if (_decision == 'Approved') {
-      final rawEq = _equipFeeController.text.trim();
-      final eq = rawEq.isEmpty ? 0.0 : double.tryParse(rawEq);
-      if (eq == null ||
-          !hasAtMostTwoDecimals(eq) ||
-          eq < 0 ||
-          eq > 9999999999.99) {
-        showNexusToast(
-          context,
-          'Enter a valid equipment fee (up to 2 decimals).',
-          isError: true,
-        );
-        return;
-      }
-      final rawInst = _installFeeController.text.trim();
-      final inst = rawInst.isEmpty ? 0.0 : double.tryParse(rawInst);
-      if (inst == null ||
-          !hasAtMostTwoDecimals(inst) ||
-          inst < 0 ||
-          inst > 9999999999.99) {
-        showNexusToast(
-          context,
-          'Enter a valid installation fee (up to 2 decimals).',
-          isError: true,
-        );
-        return;
-      }
-      approvedEquip = roundUsd(eq);
-      approvedInstall = roundUsd(inst);
-
-      for (final entry in _materialControllers) {
-        final q = double.tryParse(entry.qtyController.text.trim());
-        final p = double.tryParse(entry.priceController.text.trim());
-        if (q == null ||
-            !hasAtMostTwoDecimals(q) ||
-            q < 0 ||
-            q > 99999999.99 ||
-            p == null ||
-            !hasAtMostTwoDecimals(p) ||
-            p < 0 ||
-            p > 9999999999.99) {
-          showNexusToast(
-            context,
-            'Enter valid quantity and price (up to 2 decimals) for ${entry.item.itemName}.',
-            isError: true,
-          );
-          return;
-        }
-        overrides.add(
-          ReviewSurveyMaterialOverride(
-            id: entry.item.id,
-            approvedQuantity: roundUsd(q),
-            approvedUnitPrice: roundUsd(p),
-          ),
-        );
-      }
-    }
+    final survey = widget.order.latestSurvey;
+    final approvedEquip = _decision == 'Approved'
+        ? (survey?.proposedEquipmentFee ?? 0.0)
+        : 0.0;
+    final approvedInstall = _decision == 'Approved'
+        ? (survey?.proposedInstallationFee ?? 0.0)
+        : 0.0;
 
     final controller = NexusScope.read(context);
     setState(() => _submitting = true);
@@ -481,7 +489,7 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
         approvedEquipmentFee: approvedEquip,
         approvedInstallationFee: approvedInstall,
         reviewNote: note.isEmpty ? null : note,
-        materials: overrides,
+        materials: const [],
       );
       controller.notifyDataChanged();
       if (!mounted) return;
@@ -499,18 +507,15 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
   @override
   Widget build(BuildContext context) {
     final survey = widget.order.latestSurvey;
-    final equipFee = roundUsd(_parseNonNeg(_equipFeeController));
-    final installFee = roundUsd(_parseNonNeg(_installFeeController));
-    final materialTotal = roundUsd(
-      _materialControllers.fold<double>(0.0, (sum, entry) {
-        final q = _parseNonNeg(entry.qtyController);
-        final p = _parseNonNeg(entry.priceController);
-        return sum + roundUsd(q * p);
-      }),
-    );
-    final subtotal = roundUsd(equipFee + installFee + materialTotal);
-    final tax = computeNexusServiceTax(subtotal);
-    final totalCharge = roundUsd(subtotal + tax);
+    final isLockedRouter = widget.order.requestedProductId != null;
+    final equipmentName = isLockedRouter
+        ? (widget.order.requestedProductName ??
+            survey?.recommendedProductName ??
+            'Equipment #${widget.order.requestedProductId}')
+        : (survey?.recommendedProductName ?? 'No equipment required');
+    final customerLabel = widget.order.customerPhone.trim().isNotEmpty
+        ? '${widget.order.customerName} (${widget.order.customerPhone.trim()})'
+        : widget.order.customerName;
 
     return PopScope(
       canPop: !_submitting,
@@ -521,14 +526,70 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
             status: widget.order.status,
             accentColor: NexusColors.techLeadAccent,
           ),
-          if (survey != null && survey.attachmentDocumentId != null) ...[
-            const SizedBox(height: 12),
-            AuthenticatedEvidenceImage(
-              documentId: survey.attachmentDocumentId!,
-              fileName: survey.attachmentFileName,
-              label: 'Survey Photo',
+          const SizedBox(height: 12),
+          BentoCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'SUBSCRIBER & ORDER CONTEXT',
+                        style: NexusTextStyles.eyebrow(),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    StatusPill(
+                      label: _canApprove ? 'FEASIBLE' : 'NOT FEASIBLE',
+                      textColor: _canApprove
+                          ? NexusColors.successText
+                          : NexusColors.dangerText,
+                      backgroundColor: _canApprove
+                          ? NexusColors.successBg
+                          : NexusColors.dangerBg,
+                      showDot: true,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                _ContextDetailLine('Customer', customerLabel),
+                const SizedBox(height: 6),
+                _ContextDetailLine(
+                  'Service Plan',
+                  '${widget.order.planName} × ${formatLineCount(widget.order.connectionCount)}',
+                ),
+                const SizedBox(height: 6),
+                _ContextDetailLine(
+                  'Address',
+                  '${widget.order.address} · ${widget.cityName}',
+                ),
+                const SizedBox(height: 6),
+                _ContextDetailLine(
+                  'Requested Equip.',
+                  widget.order.requestedProductName?.trim().isNotEmpty == true
+                      ? widget.order.requestedProductName!.trim()
+                      : 'None selected',
+                ),
+                const SizedBox(height: 10),
+                NexusSecondaryButton(
+                  label: 'View History',
+                  compact: true,
+                  foregroundColor: NexusColors.techLeadAccent,
+                  icon: CupertinoIcons.clock,
+                  onPressed: _submitting
+                      ? null
+                      : () => showOrderDetailSheet(
+                            context,
+                            widget.order.order,
+                            fetchLiveDetail: true,
+                            hidePricing: true,
+                          ),
+                ),
+              ],
             ),
-          ],
+          ),
           const SizedBox(height: 12),
           BentoCard(
             padding: const EdgeInsets.all(14),
@@ -545,7 +606,7 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
                     ),
                     if (survey?.distanceMeters != null)
                       Text(
-                        '${survey!.distanceMeters!.toStringAsFixed(0)}m',
+                        '${formatQuantity(survey!.distanceMeters!)} m',
                         style: NexusTextStyles.monoCode(
                           fontSize: 13,
                           color: NexusColors.techLeadAccent,
@@ -559,10 +620,27 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
                     'By ${survey.surveyedBy} · ${formatLocalTimestamp(survey.surveyedAt)}',
                     style: NexusTextStyles.caption(),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Recommended: ${survey.recommendedProductName ?? 'No equipment required'}',
-                    style: NexusTextStyles.bodyMedium(),
+                  const SizedBox(height: 8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        isLockedRouter
+                            ? CupertinoIcons.lock_fill
+                            : CupertinoIcons.cube_box,
+                        size: 14,
+                        color: NexusColors.textSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          isLockedRouter
+                              ? '$equipmentName · Locked from order'
+                              : 'Recommended: $equipmentName',
+                          style: NexusTextStyles.bodyMedium(),
+                        ),
+                      ),
+                    ],
                   ),
                   const Divider(height: 18),
                   Wrap(
@@ -575,14 +653,80 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
                         _CheckBadge('Landline', survey.landlineFeasible!),
                     ],
                   ),
-                  if (survey.siteNotes.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    Text(survey.siteNotes, style: NexusTextStyles.body()),
-                  ],
+                  const SizedBox(height: 10),
+                  Text(
+                    survey.siteNotes.trim().isNotEmpty
+                        ? survey.siteNotes.trim()
+                        : 'No site notes recorded.',
+                    style: survey.siteNotes.trim().isNotEmpty
+                        ? NexusTextStyles.body()
+                        : NexusTextStyles.caption(),
+                  ),
                 ],
               ],
             ),
           ),
+          if (survey != null) ...[
+            const SizedBox(height: 12),
+            BentoCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Proposed Materials', style: NexusTextStyles.cardTitle()),
+                  const SizedBox(height: 8),
+                  if (survey.materials.isNotEmpty) ...[
+                    for (var i = 0; i < survey.materials.length; i++) ...[
+                      _ReadOnlyMaterialRow(item: survey.materials[i]),
+                      if (i != survey.materials.length - 1)
+                        const SizedBox(height: 8),
+                    ],
+                  ] else
+                    Text(
+                      'No additional materials proposed.',
+                      style: NexusTextStyles.caption(),
+                    ),
+                  const Divider(height: 20),
+                  Text('Site Evidence', style: NexusTextStyles.cardTitle()),
+                  const SizedBox(height: 8),
+                  if (survey.attachmentDocumentId != null)
+                    AuthenticatedEvidenceImage(
+                      documentId: survey.attachmentDocumentId!,
+                      fileName: survey.attachmentFileName,
+                      label: 'Survey Photo',
+                    )
+                  else
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: NexusColors.surfaceMuted,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            CupertinoIcons.photo,
+                            size: 16,
+                            color: NexusColors.textTertiary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'No site photo or report attachment uploaded.',
+                              style: NexusTextStyles.caption(),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
           if (!_canApprove) ...[
             const SizedBox(height: 12),
             Container(
@@ -638,177 +782,49 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
             },
           ),
           const SizedBox(height: 12),
-          if (_decision == 'Approved') ...[
-            BentoCard(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Equipment Fee (\$)',
-                              style: NexusTextStyles.caption(),
-                            ),
-                            const SizedBox(height: 6),
-                            TextField(
-                              controller: _equipFeeController,
-                              enabled: !_submitting,
-                              textInputAction: TextInputAction.next,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                decimal: true,
-                              ),
-                              inputFormatters: [
-                                FilteringTextInputFormatter.allow(
-                                  RegExp(r'^\d*\.?\d{0,2}'),
-                                ),
-                              ],
-                              style: NexusTextStyles.monoCode(fontSize: 14),
-                              decoration:
-                                  const InputDecoration(prefixText: '\$ '),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Installation Fee (\$)',
-                              style: NexusTextStyles.caption(),
-                            ),
-                            const SizedBox(height: 6),
-                            TextField(
-                              controller: _installFeeController,
-                              enabled: !_submitting,
-                              textInputAction:
-                                  _materialControllers.isEmpty
-                                      ? TextInputAction.next
-                                      : TextInputAction.next,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                decimal: true,
-                              ),
-                              inputFormatters: [
-                                FilteringTextInputFormatter.allow(
-                                  RegExp(r'^\d*\.?\d{0,2}'),
-                                ),
-                              ],
-                              style: NexusTextStyles.monoCode(fontSize: 14),
-                              decoration:
-                                  const InputDecoration(prefixText: '\$ '),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+          BentoCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  switch (_decision) {
+                    'Approved' => 'Review Note (Optional)',
+                    'RejectedForResurvey' => 'Re-Survey Instructions (Required)',
+                    _ => 'Infeasibility Reason (Required)',
+                  },
+                  style: NexusTextStyles.caption(
+                    color: switch (_decision) {
+                      'Approved' => NexusColors.textSecondary,
+                      'RejectedForResurvey' => NexusColors.warningText,
+                      _ => NexusColors.dangerText,
+                    },
                   ),
-                  if (_materialControllers.isNotEmpty) ...[
-                    const Divider(height: 22),
-                    Text(
-                      'Approved Materials',
-                      style: NexusTextStyles.cardTitle(),
-                    ),
-                    const SizedBox(height: 8),
-                    for (var i = 0; i < _materialControllers.length; i++) ...[
-                      _MaterialOverrideRow(
-                        entry: _materialControllers[i],
-                        enabled: !_submitting,
-                      ),
-                      if (i != _materialControllers.length - 1)
-                        const SizedBox(height: 10),
-                    ],
-                  ],
-                  const SizedBox(height: 16),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: NexusColors.techLeadAccent.withValues(alpha: 0.06),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Column(
-                      children: [
-                        _FeeRow('Subtotal', formatUsd(subtotal)),
-                        const SizedBox(height: 4),
-                        _FeeRow('12.24% Tax', formatUsd(tax)),
-                        const Divider(height: 16),
-                        _FeeRow(
-                          'Total Extra Charge',
-                          formatUsd(totalCharge),
-                          bold: true,
-                          valueColor: NexusColors.techLeadAccent,
-                        ),
-                      ],
-                    ),
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: _reviewNoteController,
+                  enabled: !_submitting,
+                  maxLength: 1000,
+                  textInputAction: TextInputAction.done,
+                  maxLines: _decision == 'Approved' ? 2 : 3,
+                  decoration: InputDecoration(
+                    counterText: '',
+                    hintText: switch (_decision) {
+                      'Approved' => 'Technical or installation remarks...',
+                      'RejectedForResurvey' =>
+                        'Specify missing photos, measurements, or checks...',
+                      _ => 'Explain why this site cannot be provisioned...',
+                    },
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-            const SizedBox(height: 12),
-            BentoCard(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Review Note (Optional)',
-                    style: NexusTextStyles.caption(),
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _reviewNoteController,
-                    enabled: !_submitting,
-                    textInputAction: TextInputAction.done,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      hintText: 'Pricing or installation remarks...',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ] else
-            BentoCard(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _decision == 'RejectedForResurvey'
-                        ? 'Re-Survey Instructions (Required)'
-                        : 'Infeasibility Reason (Required)',
-                    style: NexusTextStyles.caption(
-                      color: _decision == 'RejectedForResurvey'
-                          ? NexusColors.warningText
-                          : NexusColors.dangerText,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _reviewNoteController,
-                    enabled: !_submitting,
-                    textInputAction: TextInputAction.done,
-                    maxLines: 3,
-                    decoration: InputDecoration(
-                      hintText: _decision == 'RejectedForResurvey'
-                          ? 'Specify missing photos, measurements, or checks...'
-                          : 'Explain why this site cannot be provisioned...',
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          ),
           const SizedBox(height: 14),
           NexusPrimaryButton(
             label: switch (_decision) {
-              'Approved' => 'Approve & Lock Price',
+              'Approved' => 'Approve & Send to Billing',
               'RejectedForResurvey' => 'Send Back for Re-Survey',
               _ => 'Mark Not Feasible',
             },
@@ -820,7 +836,8 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
                     : NexusColors.dangerText),
             icon: switch (_decision) {
               'Approved' => CupertinoIcons.checkmark_shield_fill,
-              'RejectedForResurvey' => CupertinoIcons.arrow_uturn_left_circle_fill,
+              'RejectedForResurvey' =>
+                CupertinoIcons.arrow_uturn_left_circle_fill,
               _ => CupertinoIcons.xmark_octagon_fill,
             },
             onPressed: _submitting ? null : _submit,
@@ -831,20 +848,82 @@ class _SurveyReviewSheetState extends State<_SurveyReviewSheet> {
   }
 }
 
-class _MaterialEditControllers {
-  _MaterialEditControllers({
-    required this.item,
-    required this.qtyController,
-    required this.priceController,
-  });
+class _ContextDetailLine extends StatelessWidget {
+  const _ContextDetailLine(this.label, this.value);
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 112,
+          child: Text(label, style: NexusTextStyles.caption()),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            value,
+            textAlign: TextAlign.end,
+            style: NexusTextStyles.bodyMedium(),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ReadOnlyMaterialRow extends StatelessWidget {
+  const _ReadOnlyMaterialRow({required this.item});
 
   final SurveyMaterialItemModel item;
-  final TextEditingController qtyController;
-  final TextEditingController priceController;
 
-  void dispose() {
-    qtyController.dispose();
-    priceController.dispose();
+  @override
+  Widget build(BuildContext context) {
+    final sanitizedNote = stripPricingFromNote(item.note ?? '');
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: NexusColors.surfaceMuted,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.itemName,
+                  style: NexusTextStyles.bodyMedium(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (sanitizedNote.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    sanitizedNote,
+                    style: NexusTextStyles.caption(),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          StatusPill(
+            label: '${formatQuantity(item.quantity)} ${item.unit}',
+            textColor: NexusColors.textPrimary,
+            backgroundColor: NexusColors.surface,
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -921,7 +1000,8 @@ class _ReviewDecisionSegmentedPill extends StatelessWidget {
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: () {
-                      if (item != selected && (item != 'Approved' || canApprove)) {
+                      if (item != selected &&
+                          (item != 'Approved' || canApprove)) {
                         HapticFeedback.selectionClick();
                       }
                       onChanged(item);
@@ -932,7 +1012,8 @@ class _ReviewDecisionSegmentedPill extends StatelessWidget {
                         horizontal: 6,
                       ),
                       child: Opacity(
-                        opacity: (item == 'Approved' && !canApprove) ? 0.45 : 1.0,
+                        opacity:
+                            (item == 'Approved' && !canApprove) ? 0.45 : 1.0,
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           child: Row(
@@ -980,107 +1061,6 @@ class _ReviewDecisionSegmentedPill extends StatelessWidget {
   }
 }
 
-class _MaterialOverrideRow extends StatelessWidget {
-  const _MaterialOverrideRow({
-    required this.entry,
-    required this.enabled,
-  });
-
-  final _MaterialEditControllers entry;
-  final bool enabled;
-
-  static final TextInputFormatter _decimalFormatter =
-      FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}'));
-
-  double _parse(TextEditingController ctrl) {
-    final v = double.tryParse(ctrl.text.trim());
-    if (v == null || !v.isFinite || v < 0) return 0;
-    return v;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final lineTotal =
-        roundUsd(_parse(entry.qtyController) * _parse(entry.priceController));
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: NexusColors.surfaceMuted,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '${entry.item.itemName} (${entry.item.unit})',
-                  style: NexusTextStyles.bodyMedium(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                formatUsd(lineTotal),
-                style: NexusTextStyles.monoCode(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: NexusColors.techLeadAccent,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Qty', style: NexusTextStyles.caption()),
-                    const SizedBox(height: 4),
-                    TextField(
-                      controller: entry.qtyController,
-                      enabled: enabled,
-                      textInputAction: TextInputAction.next,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      inputFormatters: [_decimalFormatter],
-                      style: NexusTextStyles.monoCode(fontSize: 13.5),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Unit Price (\$)', style: NexusTextStyles.caption()),
-                    const SizedBox(height: 4),
-                    TextField(
-                      controller: entry.priceController,
-                      enabled: enabled,
-                      textInputAction: TextInputAction.next,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      inputFormatters: [_decimalFormatter],
-                      style: NexusTextStyles.monoCode(fontSize: 13.5),
-                      decoration: const InputDecoration(prefixText: '\$ '),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _CheckBadge extends StatelessWidget {
   const _CheckBadge(this.label, this.ok);
 
@@ -1093,44 +1073,6 @@ class _CheckBadge extends StatelessWidget {
       label: '${ok ? '✓' : '✕'} $label',
       textColor: ok ? NexusColors.successText : NexusColors.dangerText,
       backgroundColor: ok ? NexusColors.successBg : NexusColors.dangerBg,
-    );
-  }
-}
-
-class _FeeRow extends StatelessWidget {
-  const _FeeRow(
-    this.label,
-    this.value, {
-    this.bold = false,
-    this.valueColor = NexusColors.textPrimary,
-  });
-
-  final String label;
-  final String value;
-  final bool bold;
-  final Color valueColor;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            label,
-            style: bold
-                ? NexusTextStyles.cardTitle()
-                : NexusTextStyles.caption(),
-          ),
-        ),
-        Text(
-          value,
-          style: NexusTextStyles.monoCode(
-            fontSize: bold ? 14 : 12.5,
-            fontWeight: bold ? FontWeight.w700 : FontWeight.w600,
-            color: valueColor,
-          ),
-        ),
-      ],
     );
   }
 }

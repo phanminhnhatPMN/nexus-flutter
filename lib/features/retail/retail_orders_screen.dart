@@ -9,10 +9,11 @@ import 'package:app_nexus_service/core/widgets/bento_card.dart';
 import 'package:app_nexus_service/core/widgets/liquid_glass_nav_bar.dart';
 import 'package:app_nexus_service/core/widgets/nexus_sheet_helpers.dart';
 import 'package:app_nexus_service/core/widgets/page_header.dart';
+import 'package:app_nexus_service/core/widgets/portal_credentials_sheet.dart';
 import 'package:app_nexus_service/core/widgets/status_pill.dart';
 import 'package:app_nexus_service/features/shared/order_detail_sheet.dart';
 
-/// Retail Orders screen: 1-step store order creation, fallback request confirmation, stage payments, and cancellation.
+/// Retail Orders screen: atomic 1-step walk-in order creation, legacy request confirm/delete, stage payments, and cancellation.
 class RetailOrdersScreen extends StatefulWidget {
   const RetailOrdersScreen({super.key});
 
@@ -28,7 +29,6 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
   bool _loading = false;
   bool _hasLoaded = false;
   String? _error;
-  String? _autoConfirmWarning;
   int _loadSeq = 0;
   int? _confirmingRequestId;
 
@@ -45,6 +45,7 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
   List<ServiceRequestModel> _requests = const [];
   List<OrderModel> _orders = const [];
   Map<String, OrderWorkflowModel> _pendingFinalWorkflows = const {};
+  final Set<String> _ratedCodes = {};
   List<CustomerModel> _customers = const [];
   List<ServicePlanModel> _plans = const [];
   List<PublicEquipmentModel> _equipment = const [];
@@ -72,11 +73,11 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
             _requests = const [];
             _orders = const [];
             _pendingFinalWorkflows = const {};
+            _ratedCodes.clear();
             _customers = const [];
             _loading = false;
             _hasLoaded = false;
             _error = null;
-            _autoConfirmWarning = null;
           });
         });
       } else {
@@ -85,7 +86,7 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
           if (userChanged) {
             _hasLoaded = false;
             _error = null;
-            _autoConfirmWarning = null;
+            _ratedCodes.clear();
           }
           _load();
         });
@@ -148,9 +149,7 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
         _plans = results[3] as List<ServicePlanModel>;
         _equipment = results[4] as List<PublicEquipmentModel>;
         _cities = results[5] as List<CityModel>;
-        if (loadedRequests.isEmpty &&
-            _autoConfirmWarning == null &&
-            _tab == 'requests') {
+        if (loadedRequests.isEmpty && _tab == 'requests') {
           _tab = 'orders';
         }
         _loading = false;
@@ -199,9 +198,6 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
         controller.notifyDataChanged();
         return;
       }
-      if (_autoConfirmWarning != null) {
-        setState(() => _autoConfirmWarning = null);
-      }
       showNexusToast(
         context,
         'Confirmed REQ-#${req.id} → ${order.code}. Ready for deposit.',
@@ -224,10 +220,30 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
     }
   }
 
+  void _showDeleteRequestSheet(ServiceRequestModel req) {
+    final controller = NexusScope.read(context);
+    showNexusBottomSheet<void>(
+      context,
+      title: 'Delete Pending Request',
+      subtitle: 'REQ-#${req.id} · ${req.customerName}',
+      child: _DeletePendingRequestSheet(
+        req: req,
+        cityLabel: _cityLabel(req.cityCode),
+        onDeleted: () async {
+          if (!mounted) {
+            controller.notifyDataChanged();
+            return;
+          }
+          showNexusToast(context, 'Deleted pending request REQ-#${req.id}');
+          await _onMutated();
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final showRequestsTab =
-        _requests.isNotEmpty || _autoConfirmWarning != null;
+    final showRequestsTab = _requests.isNotEmpty;
     final effectiveTab = showRequestsTab ? _tab : 'orders';
     final needle = _query.trim().toLowerCase();
     final filteredOrders = _orders.where((o) {
@@ -249,6 +265,7 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
       if (needle.isEmpty) return true;
       return o.code.toLowerCase().contains(needle) ||
           o.customerName.toLowerCase().contains(needle) ||
+          o.customerPhone.toLowerCase().contains(needle) ||
           o.planName.toLowerCase().contains(needle) ||
           (o.accountId?.toLowerCase().contains(needle) ?? false) ||
           _cityLabel(o.cityCode).toLowerCase().contains(needle);
@@ -287,6 +304,7 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
               child: TextField(
                 controller: _searchCtrl,
+                maxLength: 120,
                 textInputAction: TextInputAction.search,
                 onChanged: (v) => setState(() => _query = v),
                 decoration: InputDecoration(
@@ -295,8 +313,9 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
                   focusedBorder: InputBorder.none,
+                  counterText: '',
                   contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                  hintText: 'Search order ID, customer, or plan...',
+                  hintText: 'Search order ID, customer, phone, or plan...',
                   prefixIcon: const Icon(CupertinoIcons.search, size: 18),
                   suffixIcon: _query.isNotEmpty
                       ? IconButton(
@@ -355,63 +374,6 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
             const SizedBox(height: 12),
           ] else if (showRequestsTab)
             const SizedBox(height: 2),
-          if (_autoConfirmWarning != null) ...[
-            BentoCard(
-              backgroundColor: NexusColors.warningBg,
-              borderColor: NexusColors.warningText.withValues(alpha: 0.28),
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Padding(
-                    padding: EdgeInsets.only(top: 2),
-                    child: Icon(
-                      CupertinoIcons.exclamationmark_triangle_fill,
-                      size: 18,
-                      color: NexusColors.warningText,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Order awaiting confirmation',
-                          style: NexusTextStyles.bodyMedium(
-                            color: NexusColors.warningText,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          _autoConfirmWarning!,
-                          style: NexusTextStyles.caption(
-                            color: NexusColors.textPrimary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Dismiss',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => setState(() {
-                      _autoConfirmWarning = null;
-                      if (_requests.isEmpty && _tab == 'requests') {
-                        _tab = 'orders';
-                      }
-                    }),
-                    icon: const Icon(
-                      CupertinoIcons.xmark,
-                      size: 16,
-                      color: NexusColors.warningText,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
           if (_loading && !_hasLoaded)
             const BentoLoadingCard()
           else if (_error != null && !_hasLoaded)
@@ -428,7 +390,7 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
                 iconBackground: NexusColors.warningBg,
                 title: 'No unconfirmed requests',
                 subtitle:
-                    'No unconfirmed requests waiting. New store orders are confirmed automatically.',
+                    'No legacy pending requests waiting. Walk-in orders are created directly.',
               )
             else
               for (final req in _requests) ...[
@@ -437,6 +399,7 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
                   cityLabel: _cityLabel(req.cityCode),
                   confirming: _confirmingRequestId == req.id,
                   onConfirm: () => _confirmRequest(req),
+                  onDelete: () => _showDeleteRequestSheet(req),
                 ),
                 const SizedBox(height: 12),
               ],
@@ -446,7 +409,7 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
                 icon: CupertinoIcons.bag,
                 iconColor: NexusColors.retailAccentText,
                 iconBackground: NexusColors.warningBg,
-                title: 'No confirmed orders yet',
+                title: 'No service orders yet',
                 subtitle: 'Tap + New Order to create a store order.',
               )
             else if (filteredOrders.isEmpty)
@@ -470,19 +433,46 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
               )
             else
               for (final order in filteredOrders) ...[
-                _OrderCard(
-                  order: order,
-                  workflow: _pendingFinalWorkflows[order.code],
-                  cityLabel: _cityLabel(order.cityCode),
-                  onTap: () => showOrderDetailSheet(
-                    context,
-                    order,
-                    fetchLiveDetail: true,
-                    onUpdated: _onMutated,
-                  ),
-                  onSubmitDeposit: () => _showSubmitDepositSheet(order),
-                  onSubmitExtraFee: () => _showSubmitExtraFeeSheet(order),
-                  onCancelOrder: () => _showCancelOrderSheet(order),
+                Builder(
+                  builder: (context) {
+                    final hasSubmittedFeedback = order.hasFeedback ||
+                        order.feedbackRating != null ||
+                        _ratedCodes.contains(order.code);
+                    final canCancel = order.status != 'Connected' &&
+                        order.status != 'Cancelled' &&
+                        order.status != 'NotFeasible';
+                    return _OrderCard(
+                      order: order,
+                      workflow: _pendingFinalWorkflows[order.code],
+                      cityLabel: _cityLabel(order.cityCode),
+                      hasSubmittedFeedback: hasSubmittedFeedback,
+                      onTap: () => showOrderDetailSheet(
+                        context,
+                        order,
+                        allowRating: !hasSubmittedFeedback,
+                        fetchLiveDetail: true,
+                        onCancelOrder: canCancel
+                            ? () => _showCancelOrderSheet(order)
+                            : null,
+                        onUpdated: _onMutated,
+                      ),
+                      onSubmitDeposit: () => _showSubmitDepositSheet(order),
+                      onSubmitExtraFee: () => _showSubmitExtraFeeSheet(order),
+                      onRate: (order.status == 'Connected' &&
+                              !hasSubmittedFeedback)
+                          ? () => showFeedbackRatingSheet(
+                                context,
+                                order,
+                                onSubmitted: () {
+                                  if (mounted) {
+                                    setState(() => _ratedCodes.add(order.code));
+                                  }
+                                  _onMutated();
+                                },
+                              )
+                          : null,
+                    );
+                  },
                 ),
                 const SizedBox(height: 12),
               ],
@@ -499,10 +489,10 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
     final activePlans =
         _plans.where((p) => p.active).toList(growable: false);
 
-    if (activeCustomers.isEmpty || activePlans.isEmpty) {
+    if (activePlans.isEmpty) {
       showNexusToast(
         context,
-        'Active customers and plans are required before creating an order.',
+        'An active service plan is required before creating an order.',
         isError: true,
       );
       return;
@@ -512,42 +502,49 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
     showNexusBottomSheet<void>(
       context,
       title: 'Create Service Order',
-      subtitle: 'Create and confirm a store order in one step',
+      subtitle: 'Create and confirm a walk-in order in one step',
       child: _CreateOrderSheet(
         customers: activeCustomers,
+        cities: _cities,
         plans: activePlans,
         equipment: _equipment,
-        onOrderCreated: (order, customerName) async {
+        onCustomerCreated: (createdCustomer) {
           if (!mounted) {
             controller.notifyDataChanged();
             return;
           }
           setState(() {
-            _autoConfirmWarning = null;
+            _customers = [
+              createdCustomer,
+              ..._customers.where((c) => c.id != createdCustomer.id),
+            ];
+          });
+          controller.notifyDataChanged();
+          _lastDataVersion = controller.dataVersion;
+        },
+        onOrderCreated: (order, customerName, credentials) async {
+          if (!mounted) {
+            controller.notifyDataChanged();
+            return;
+          }
+          setState(() {
             _tab = 'orders';
           });
+          final refreshFuture = _onMutated();
           showNexusToast(
             context,
-            'Order ${order.code} created for $customerName. Ready for deposit.',
+            credentials != null
+                ? 'Order ${order.code} created for $customerName with login @${credentials.username}.'
+                : 'Order ${order.code} created for $customerName. Ready for deposit.',
           );
-          await _onMutated();
-        },
-        onAutoConfirmFailed: (created, customerName, reason) async {
-          if (!mounted) {
-            controller.notifyDataChanged();
-            return;
+          if (credentials != null) {
+            await showPortalCredentialsSheet(
+              context,
+              credentials: credentials,
+              accentColor: NexusColors.retailAccent,
+            );
           }
-          setState(() {
-            _tab = 'requests';
-            _autoConfirmWarning =
-                'Request #${created.id} for $customerName was saved, but automatic confirmation failed ($reason). Confirm it from Requests below.';
-          });
-          showNexusToast(
-            context,
-            'Request #${created.id} saved. Confirm manually in Requests.',
-            isError: true,
-          );
-          await _onMutated();
+          await refreshFuture;
         },
       ),
     );
@@ -626,29 +623,54 @@ class _RetailOrdersScreenState extends State<RetailOrdersScreen> {
 class _CreateOrderSheet extends StatefulWidget {
   const _CreateOrderSheet({
     required this.customers,
+    required this.cities,
     required this.plans,
     required this.equipment,
+    required this.onCustomerCreated,
     required this.onOrderCreated,
-    required this.onAutoConfirmFailed,
   });
 
   final List<CustomerModel> customers;
+  final List<CityModel> cities;
   final List<ServicePlanModel> plans;
   final List<PublicEquipmentModel> equipment;
-  final Future<void> Function(OrderModel order, String customerName)
-      onOrderCreated;
+  final void Function(CustomerModel customer) onCustomerCreated;
   final Future<void> Function(
-    ServiceRequestModel created,
+    OrderModel order,
     String customerName,
-    String reason,
-  ) onAutoConfirmFailed;
+    IssuedPortalCredentials? credentials,
+  ) onOrderCreated;
 
   @override
   State<_CreateOrderSheet> createState() => _CreateOrderSheetState();
 }
 
 class _CreateOrderSheetState extends State<_CreateOrderSheet> {
-  late CustomerModel _selectedCustomer;
+  static final _phoneRegex = RegExp(r'^\+?[0-9]{7,15}$');
+  static const List<String> _canonicalCustomerTypes = [
+    'Individual',
+    'Corporate',
+    'Enterprise',
+    'Government',
+  ];
+
+  final _formKey = GlobalKey<FormState>();
+  final _customerSearchCtrl = TextEditingController();
+  final _linesCtrl = TextEditingController(text: '1');
+  final _nameCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController();
+  final _addressCtrl = TextEditingController();
+
+  late List<CustomerModel> _customers;
+  late List<CityModel> _cityOptions;
+  late String _customerMode; // 'existing' | 'new'
+  String _customerQuery = '';
+  CustomerModel? _selectedCustomer;
+  late String _newCustomerCity;
+  String _newCustomerType = 'Individual';
+  String? _partialFailureNotice;
+  IssuedPortalCredentials? _lastIssuedCredentials;
+
   late ServicePlanModel _selectedPlan;
   int? _selectedProductId;
   int _lines = 1;
@@ -658,343 +680,971 @@ class _CreateOrderSheetState extends State<_CreateOrderSheet> {
   @override
   void initState() {
     super.initState();
-    _selectedCustomer = widget.customers.first;
+    _customers = List<CustomerModel>.of(widget.customers);
+    _cityOptions = List<CityModel>.of(widget.cities);
+    _customerMode = _customers.isNotEmpty ? 'existing' : 'new';
+    _selectedCustomer = _customers.isNotEmpty ? _customers.first : null;
+    _newCustomerCity = _cityOptions.isNotEmpty ? _cityOptions.first.code : '';
     _selectedPlan = widget.plans.first;
+    final firstInStock = widget.equipment.where((e) => e.inStock).firstOrNull;
+    _selectedProductId = firstInStock?.id;
+  }
+
+  @override
+  void dispose() {
+    _customerSearchCtrl.dispose();
+    _linesCtrl.dispose();
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    _addressCtrl.dispose();
+    super.dispose();
+  }
+
+  String _cityLabel(String code) {
+    for (final c in _cityOptions) {
+      if (c.code == code) return c.name;
+    }
+    return code;
+  }
+
+  List<CustomerModel> _filteredCustomers() {
+    final needle = _customerQuery.trim().toLowerCase();
+    if (needle.isEmpty) return _customers;
+    return _customers.where((c) {
+      return c.name.toLowerCase().contains(needle) ||
+          c.code.toLowerCase().contains(needle) ||
+          c.phone.toLowerCase().contains(needle) ||
+          c.cityCode.toLowerCase().contains(needle) ||
+          _cityLabel(c.cityCode).toLowerCase().contains(needle);
+    }).toList(growable: false);
+  }
+
+  void _onCustomerSearchChanged(String value) {
+    setState(() {
+      _customerQuery = value;
+      final filtered = _filteredCustomers();
+      if (filtered.isEmpty) {
+        _selectedCustomer = null;
+      } else if (_selectedCustomer == null ||
+          !filtered.any((c) => c.id == _selectedCustomer!.id)) {
+        _selectedCustomer = filtered.first;
+      }
+    });
+  }
+
+  void _setLines(int next) {
+    final clamped = next.clamp(1, 10000);
+    setState(() {
+      _lines = clamped;
+      _linesCtrl.value = TextEditingValue(
+        text: '$clamped',
+        selection: TextSelection.collapsed(offset: '$clamped'.length),
+      );
+    });
   }
 
   Future<void> _submit() async {
     if (_submitting) return;
-    final controller = NexusScope.read(context);
-    final repo = controller.repository;
-    final customerId = _selectedCustomer.id;
-    final customerName = _selectedCustomer.name;
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (_customerMode == 'existing') {
+      if (_selectedCustomer == null) {
+        showNexusToast(
+          context,
+          'Select an active customer or switch to New Customer.',
+          isError: true,
+        );
+        return;
+      }
+    } else {
+      if (_newCustomerCity.isEmpty) {
+        showNexusToast(
+          context,
+          'Select a territory city before creating an order.',
+          isError: true,
+        );
+        return;
+      }
+    }
+
+    final parsedLines = int.tryParse(_linesCtrl.text.trim());
+    if (parsedLines == null || parsedLines < 1 || parsedLines > 10000) {
+      showNexusToast(
+        context,
+        'Enter a connection quantity between 1 and 10,000.',
+        isError: true,
+      );
+      return;
+    }
+
+    FocusManager.instance.primaryFocus?.unfocus();
+    final repo = NexusScope.read(context).repository;
     final planId = _selectedPlan.id;
     final hasLandline =
         _selectedPlan.type == ServiceType.dialUp && _hasLandline;
-    final lines = _lines;
+    final lines = parsedLines;
     final productId = _selectedProductId;
+    final selectedItem = productId != null
+        ? widget.equipment.where((e) => e.id == productId).firstOrNull
+        : null;
+    if (selectedItem == null || !selectedItem.inStock) {
+      showNexusToast(
+        context,
+        selectedItem == null
+            ? 'Select an in-stock router / equipment model before creating an order.'
+            : '${selectedItem.name} is out of stock. Choose an in-stock router.',
+        isError: true,
+      );
+      return;
+    }
 
-    setState(() => _submitting = true);
+    setState(() {
+      _submitting = true;
+      _partialFailureNotice = null;
+    });
 
-    ServiceRequestModel created;
+    CustomerModel? newlyCreatedCustomer;
+    IssuedPortalCredentials? newlyIssuedCredentials;
+    int customerId;
+    String customerName;
+
+    if (_customerMode == 'new') {
+      try {
+        newlyCreatedCustomer = await repo.createCustomer(
+          name: _nameCtrl.text.trim(),
+          phone: _phoneCtrl.text.trim(),
+          address: _addressCtrl.text.trim(),
+          cityCode: _newCustomerCity,
+          customerType: _newCustomerType,
+          status: 'ACTIVE',
+          createPortalLogin: true,
+        );
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _submitting = false);
+        showNexusToast(
+          context,
+          e is NexusApiException
+              ? e.message
+              : 'Unable to create customer profile. Please check inputs.',
+          isError: true,
+        );
+        return;
+      }
+
+      customerId = newlyCreatedCustomer.id;
+      customerName = newlyCreatedCustomer.name;
+
+      final username = newlyCreatedCustomer.portalUsername?.trim();
+      final tempPassword = newlyCreatedCustomer.temporaryPassword;
+      if (username != null &&
+          username.isNotEmpty &&
+          tempPassword != null &&
+          tempPassword.isNotEmpty) {
+        newlyIssuedCredentials = IssuedPortalCredentials(
+          customerCode: newlyCreatedCustomer.code,
+          customerName: newlyCreatedCustomer.name,
+          username: username,
+          temporaryPassword: tempPassword,
+          isReset: false,
+        );
+      }
+
+      widget.onCustomerCreated(newlyCreatedCustomer);
+    } else {
+      customerId = _selectedCustomer!.id;
+      customerName = _selectedCustomer!.name;
+    }
+
     try {
-      created = await repo.createRequest(
+      final order = await repo.createWalkInOrder(
         customerId: customerId,
         planId: planId,
         hasNexusLandline: hasLandline,
         connectionCount: lines,
         requestedProductId: productId,
       );
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+      await widget.onOrderCreated(order, customerName, newlyIssuedCredentials);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _submitting = false);
-      showNexusToast(
-        context,
-        e is NexusApiException
-            ? e.message
-            : 'Unable to create service order. Please try again.',
-        isError: true,
-      );
-      return;
-    }
+      final errMsg = e is NexusApiException
+          ? e.message
+          : 'Unable to create service order. Please try again.';
+      if (newlyCreatedCustomer != null) {
+        final createdProfile = newlyCreatedCustomer;
+        setState(() {
+          _customers = [
+            createdProfile,
+            ..._customers.where((c) => c.id != createdProfile.id),
+          ];
+          _customerSearchCtrl.clear();
+          _customerQuery = '';
+          _selectedCustomer = createdProfile;
+          _customerMode = 'existing';
+          _nameCtrl.clear();
+          _phoneCtrl.clear();
+          _addressCtrl.clear();
+          _newCustomerType = 'Individual';
+          _partialFailureNotice =
+              'Customer ${createdProfile.code} (${createdProfile.name}) was created and selected under Existing. Creating the order failed ($errMsg). Retry below without duplicating the customer.';
+          _lastIssuedCredentials = newlyIssuedCredentials;
+          _submitting = false;
+        });
+        showNexusToast(
+          context,
+          'Customer ${createdProfile.code} created, but order creation failed.',
+          isError: true,
+        );
+        if (newlyIssuedCredentials != null) {
+          await showPortalCredentialsSheet(
+            context,
+            credentials: newlyIssuedCredentials,
+            accentColor: NexusColors.retailAccent,
+          );
+        }
+        return;
+      }
 
-    try {
-      final order = await repo.confirmRequest(created.id);
-      if (mounted) {
-        Navigator.of(context).pop();
-      }
-      await widget.onOrderCreated(order, customerName);
-    } catch (confirmErr) {
-      if (mounted) {
-        Navigator.of(context).pop();
-      }
-      final reason = confirmErr is NexusApiException
-          ? confirmErr.message
-          : 'unexpected error';
-      await widget.onAutoConfirmFailed(
-        created,
-        customerName,
-        reason,
-      );
+      setState(() => _submitting = false);
+      showNexusToast(context, errMsg, isError: true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final grossDeposit = _selectedPlan.type.standardDeposit * _lines;
-    final waiverPct = bulkDepositDiscountPercent(_lines);
+    final filteredCustomers = _filteredCustomers();
+    final inStockEquipment =
+        widget.equipment.where((e) => e.inStock).toList(growable: false);
+    final hasInStockEquipment = inStockEquipment.isNotEmpty;
+    final effectiveLines = _lines.clamp(1, 10000);
+    final grossDeposit =
+        roundUsd(_selectedPlan.type.standardDeposit * effectiveLines);
+    final waiverPct = bulkDepositDiscountPercent(effectiveLines);
     final netDeposit = roundUsd(grossDeposit * (1 - waiverPct / 100.0));
+    final planCycleRental = roundUsd(_selectedPlan.price * effectiveLines);
+    final serviceTax = computeNexusServiceTax(planCycleRental);
+    final estimatedFirstInvoice = roundUsd(planCycleRental + serviceTax);
+    final cycleSuffix = formatPlanCycleSuffix(_selectedPlan.validityMonths);
+    final canSubmit = !_submitting &&
+        hasInStockEquipment &&
+        _selectedProductId != null &&
+        ((_customerMode == 'existing' && _selectedCustomer != null) ||
+            (_customerMode == 'new' && _cityOptions.isNotEmpty));
 
     return PopScope(
       canPop: !_submitting,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          BentoCard(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Customer', style: NexusTextStyles.caption()),
-                const SizedBox(height: 6),
-                DropdownButtonFormField<int>(
-                  initialValue: _selectedCustomer.id,
-                  isExpanded: true,
-                  icon: const Icon(
-                    CupertinoIcons.chevron_up_chevron_down,
-                    size: 15,
-                    color: NexusColors.textSecondary,
-                  ),
-                  dropdownColor: NexusColors.surface,
-                  borderRadius: BorderRadius.circular(14),
-                  items: [
-                    for (final c in widget.customers)
-                      DropdownMenuItem(
-                        value: c.id,
-                        child: Text(
-                          '${c.code} · ${c.name}',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  onChanged: _submitting
-                      ? null
-                      : (id) {
-                          if (id != null) {
-                            setState(() {
-                              _selectedCustomer = widget.customers
-                                  .firstWhere((c) => c.id == id);
-                            });
-                          }
-                        },
-                ),
-                const SizedBox(height: 12),
-                Text('Service Plan', style: NexusTextStyles.caption()),
-                const SizedBox(height: 6),
-                DropdownButtonFormField<int>(
-                  initialValue: _selectedPlan.id,
-                  isExpanded: true,
-                  icon: const Icon(
-                    CupertinoIcons.chevron_up_chevron_down,
-                    size: 15,
-                    color: NexusColors.textSecondary,
-                  ),
-                  dropdownColor: NexusColors.surface,
-                  borderRadius: BorderRadius.circular(14),
-                  items: [
-                    for (final p in widget.plans)
-                      DropdownMenuItem(
-                        value: p.id,
-                        child: Text(
-                          '${p.name} (${p.type.code}) · ${formatUsd(p.price)}',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  onChanged: _submitting
-                      ? null
-                      : (id) {
-                          if (id != null) {
-                            setState(() {
-                              _selectedPlan =
-                                  widget.plans.firstWhere((p) => p.id == id);
-                            });
-                          }
-                        },
-                ),
-                const SizedBox(height: 12),
-                Text('Preferred Equipment', style: NexusTextStyles.caption()),
-                const SizedBox(height: 6),
-                DropdownButtonFormField<int?>(
-                  initialValue: _selectedProductId,
-                  isExpanded: true,
-                  icon: const Icon(
-                    CupertinoIcons.chevron_up_chevron_down,
-                    size: 15,
-                    color: NexusColors.textSecondary,
-                  ),
-                  dropdownColor: NexusColors.surface,
-                  borderRadius: BorderRadius.circular(14),
-                  items: [
-                    const DropdownMenuItem<int?>(
-                      value: null,
-                      child: Text('None / Choose later'),
-                    ),
-                    for (final eq in widget.equipment)
-                      DropdownMenuItem<int?>(
-                        value: eq.id,
-                        child: Text(
-                          '${eq.name} · ${formatUsd(eq.replacementPrice)}',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  onChanged: _submitting
-                      ? null
-                      : (id) => setState(() => _selectedProductId = id),
-                ),
-                if (_selectedPlan.type == ServiceType.dialUp) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: NexusColors.dialUpBg,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Row(
+      child: Form(
+        key: _formKey,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            NexusSegmentedPill<String>(
+              values: const ['existing', 'new'],
+              selected: _customerMode,
+              accentColor: NexusColors.retailAccentText,
+              labelBuilder: (v) =>
+                  v == 'existing' ? 'Existing' : 'New Customer',
+              onChanged: (v) {
+                if (_submitting) return;
+                setState(() {
+                  _customerMode = v;
+                  if (v == 'new') {
+                    _partialFailureNotice = null;
+                    if (_newCustomerCity.isEmpty && _cityOptions.isNotEmpty) {
+                      _newCustomerCity = _cityOptions.first.code;
+                    }
+                  }
+                });
+              },
+            ),
+            if (_partialFailureNotice != null) ...[
+              const SizedBox(height: 12),
+              BentoCard(
+                backgroundColor: NexusColors.warningBg,
+                borderColor: NexusColors.warningText.withValues(alpha: 0.28),
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Existing Nexus Landline?',
-                                style: NexusTextStyles.bodyMedium(
-                                  color: NexusColors.dialUpText,
-                                ),
-                              ),
-                              Text(
-                                _hasLandline
-                                    ? 'Technical checks Internet only'
-                                    : 'If unchecked, Technical verifies landline during survey',
-                                style: NexusTextStyles.caption(),
-                              ),
-                            ],
+                        const Padding(
+                          padding: EdgeInsets.only(top: 1),
+                          child: Icon(
+                            CupertinoIcons.exclamationmark_triangle_fill,
+                            size: 16,
+                            color: NexusColors.warningText,
                           ),
                         ),
-                        CupertinoSwitch(
-                          value: _hasLandline,
-                          onChanged: _submitting
-                              ? null
-                              : (v) => setState(() => _hasLandline = v),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _partialFailureNotice!,
+                            style: NexusTextStyles.caption(
+                              color: NexusColors.textPrimary,
+                            ),
+                          ),
                         ),
                       ],
                     ),
+                    if (_lastIssuedCredentials != null) ...[
+                      const SizedBox(height: 10),
+                      NexusSecondaryButton(
+                        label: 'View Issued Login',
+                        icon: CupertinoIcons.lock_shield,
+                        foregroundColor: NexusColors.retailAccentText,
+                        compact: true,
+                        onPressed: _submitting
+                            ? null
+                            : () {
+                                showPortalCredentialsSheet(
+                                  context,
+                                  credentials: _lastIssuedCredentials!,
+                                  accentColor: NexusColors.retailAccent,
+                                );
+                              },
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            BentoCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_customerMode == 'existing') ...[
+                    Text('Customer', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    if (_customers.isEmpty)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: NexusColors.warningBg,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          'No active customers available. Switch to New Customer above to register a walk-in subscriber.',
+                          style: NexusTextStyles.caption(
+                            color: NexusColors.warningText,
+                          ),
+                        ),
+                      )
+                    else ...[
+                      TextField(
+                        controller: _customerSearchCtrl,
+                        enabled: !_submitting,
+                        maxLength: 120,
+                        textInputAction: TextInputAction.search,
+                        onChanged: _onCustomerSearchChanged,
+                        decoration: InputDecoration(
+                          counterText: '',
+                          hintText: 'Search name, CUS code, or phone...',
+                          prefixIcon:
+                              const Icon(CupertinoIcons.search, size: 17),
+                          suffixIcon: _customerQuery.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(
+                                    CupertinoIcons.clear_circled_solid,
+                                    size: 17,
+                                  ),
+                                  onPressed: _submitting
+                                      ? null
+                                      : () {
+                                          _customerSearchCtrl.clear();
+                                          _onCustomerSearchChanged('');
+                                        },
+                                )
+                              : null,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      if (filteredCustomers.isEmpty)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: NexusColors.surfaceMuted,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Text(
+                            'No active customers match "${_customerQuery.trim()}".',
+                            style: NexusTextStyles.caption(),
+                          ),
+                        )
+                      else ...[
+                        DropdownButtonFormField<int>(
+                          key: ValueKey(
+                            'order-customer-${_selectedCustomer?.id}-${filteredCustomers.length}-${_customerQuery.trim()}',
+                          ),
+                          initialValue: filteredCustomers
+                                  .any((c) => c.id == _selectedCustomer?.id)
+                              ? _selectedCustomer?.id
+                              : null,
+                          isExpanded: true,
+                          icon: const Icon(
+                            CupertinoIcons.chevron_up_chevron_down,
+                            size: 15,
+                            color: NexusColors.textSecondary,
+                          ),
+                          dropdownColor: NexusColors.surface,
+                          borderRadius: BorderRadius.circular(14),
+                          items: [
+                            for (final c in filteredCustomers)
+                              DropdownMenuItem(
+                                value: c.id,
+                                child: Text(
+                                  '${c.code} · ${c.name} (${c.phone})',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: _submitting
+                              ? null
+                              : (id) {
+                                  if (id != null) {
+                                    setState(() {
+                                      _selectedCustomer = filteredCustomers
+                                          .firstWhere((c) => c.id == id);
+                                    });
+                                  }
+                                },
+                        ),
+                        if (_selectedCustomer != null) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            '${_selectedCustomer!.phone} · ${_cityLabel(_selectedCustomer!.cityCode)} (${_selectedCustomer!.cityCode}) · ${_selectedCustomer!.address}',
+                            style: NexusTextStyles.caption(),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ],
+                    ],
+                  ] else ...[
+                    Text('Customer Type', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String>(
+                      initialValue: _newCustomerType,
+                      isExpanded: true,
+                      icon: const Icon(
+                        CupertinoIcons.chevron_up_chevron_down,
+                        size: 15,
+                        color: NexusColors.textSecondary,
+                      ),
+                      dropdownColor: NexusColors.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      items: [
+                        for (final t in _canonicalCustomerTypes)
+                          DropdownMenuItem(
+                            value: t,
+                            child: Text(t, overflow: TextOverflow.ellipsis),
+                          ),
+                      ],
+                      onChanged: _submitting
+                          ? null
+                          : (v) {
+                              if (v != null) {
+                                setState(() => _newCustomerType = v);
+                              }
+                            },
+                    ),
+                    const SizedBox(height: 10),
+                    Text('Full Name', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _nameCtrl,
+                      enabled: !_submitting,
+                      maxLength: 120,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        hintText: 'Full name or company',
+                        counterText: '',
+                      ),
+                      validator: (v) {
+                        final trimmed = (v ?? '').trim();
+                        if (trimmed.isEmpty) return 'Full name is required';
+                        if (trimmed.length > 120) return 'Max 120 characters';
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Text('Phone', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _phoneCtrl,
+                      enabled: !_submitting,
+                      maxLength: 32,
+                      keyboardType: TextInputType.phone,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        hintText: '+8490...',
+                        counterText: '',
+                      ),
+                      validator: (v) {
+                        final trimmed = (v ?? '').trim();
+                        if (!_phoneRegex.hasMatch(trimmed)) {
+                          return 'Enter 7–15 digits (optional leading +)';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Text('Territory City', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    if (_cityOptions.isEmpty)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: NexusColors.warningBg,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          'No territory cities available.',
+                          style: NexusTextStyles.caption(
+                            color: NexusColors.warningText,
+                          ),
+                        ),
+                      )
+                    else
+                      DropdownButtonFormField<String>(
+                        initialValue: _newCustomerCity,
+                        isExpanded: true,
+                        icon: const Icon(
+                          CupertinoIcons.chevron_up_chevron_down,
+                          size: 15,
+                          color: NexusColors.textSecondary,
+                        ),
+                        dropdownColor: NexusColors.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        items: [
+                          for (final c in _cityOptions)
+                            DropdownMenuItem(
+                              value: c.code,
+                              child: Text(
+                                '${c.code} · ${c.name}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: _submitting
+                            ? null
+                            : (v) {
+                                if (v != null) {
+                                  setState(() => _newCustomerCity = v);
+                                }
+                              },
+                      ),
+                    const SizedBox(height: 10),
+                    Text('Address', style: NexusTextStyles.caption()),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _addressCtrl,
+                      enabled: !_submitting,
+                      maxLength: 240,
+                      textInputAction: TextInputAction.done,
+                      decoration: const InputDecoration(
+                        hintText: 'Street, Ward, District',
+                        counterText: '',
+                      ),
+                      validator: (v) {
+                        final trimmed = (v ?? '').trim();
+                        if (trimmed.isEmpty) {
+                          return 'Installation address is required';
+                        }
+                        if (trimmed.length > 240) return 'Max 240 characters';
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(top: 1),
+                          child: Icon(
+                            CupertinoIcons.lock_shield,
+                            size: 14,
+                            color: NexusColors.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'A customer login (@username and temporary password) is created automatically.',
+                            style: NexusTextStyles.caption(),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Text('Service Plan', style: NexusTextStyles.caption()),
+                  const SizedBox(height: 6),
+                  DropdownButtonFormField<int>(
+                    initialValue: _selectedPlan.id,
+                    isExpanded: true,
+                    icon: const Icon(
+                      CupertinoIcons.chevron_up_chevron_down,
+                      size: 15,
+                      color: NexusColors.textSecondary,
+                    ),
+                    dropdownColor: NexusColors.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    items: [
+                      for (final p in widget.plans)
+                        DropdownMenuItem(
+                          value: p.id,
+                          child: Text(
+                            '${p.name} (${p.type.code}) · ${formatUsd(p.price)}${formatPlanCycleSuffix(p.validityMonths)}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: _submitting
+                        ? null
+                        : (id) {
+                            if (id != null) {
+                              final nextPlan =
+                                  widget.plans.firstWhere((p) => p.id == id);
+                              setState(() {
+                                _selectedPlan = nextPlan;
+                                if (nextPlan.type != ServiceType.dialUp) {
+                                  _hasLandline = false;
+                                }
+                              });
+                            }
+                          },
                   ),
-                ],
-                const SizedBox(height: 12),
-                Text('Connection Lines', style: NexusTextStyles.caption()),
-                const SizedBox(height: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: NexusColors.surfaceMuted,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+                  const SizedBox(height: 12),
+                  Text('Router / Equipment', style: NexusTextStyles.caption()),
+                  const SizedBox(height: 6),
+                  if (!hasInStockEquipment)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: NexusColors.warningBg,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: NexusColors.warningText.withValues(alpha: 0.28),
+                        ),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(top: 1),
+                            child: Icon(
+                              CupertinoIcons.exclamationmark_triangle_fill,
+                              size: 16,
+                              color: NexusColors.warningText,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              widget.equipment.isEmpty
+                                  ? 'No active routers available in inventory. Replenish stock before creating new orders.'
+                                  : 'All active routers are currently out of stock. Replenish inventory before creating new orders.',
+                              style: NexusTextStyles.caption(
+                                color: NexusColors.warningText,
+                              ).copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else ...[
+                    DropdownButtonFormField<int?>(
+                      initialValue: _selectedProductId,
+                      isExpanded: true,
+                      hint: const Text('Select a router / modem'),
+                      icon: const Icon(
+                        CupertinoIcons.chevron_up_chevron_down,
+                        size: 15,
+                        color: NexusColors.textSecondary,
+                      ),
+                      dropdownColor: NexusColors.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      items: [
+                        for (final eq in widget.equipment)
+                          DropdownMenuItem<int?>(
+                            value: eq.id,
+                            enabled: eq.inStock,
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${eq.name} · ${formatUsd(eq.replacementPrice)}',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: eq.inStock
+                                        ? null
+                                        : NexusTextStyles.body(
+                                            color: NexusColors.textTertiary,
+                                          ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: eq.inStock
+                                        ? NexusColors.successBg
+                                        : NexusColors.dangerBg,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    eq.inStock ? 'In Stock' : 'Out of Stock',
+                                    maxLines: 1,
+                                    style: NexusTextStyles.caption(
+                                      color: eq.inStock
+                                          ? NexusColors.successText
+                                          : NexusColors.dangerText,
+                                    ).copyWith(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                      onChanged: _submitting
+                          ? null
+                          : (id) {
+                              if (id != null) {
+                                final match =
+                                    widget.equipment.where((e) => e.id == id);
+                                if (match.isNotEmpty && !match.first.inStock) {
+                                  showNexusToast(
+                                    context,
+                                    '${match.first.name} is currently out of stock.',
+                                    isError: true,
+                                  );
+                                  return;
+                                }
+                              }
+                              setState(() => _selectedProductId = id);
+                            },
+                    ),
+                    if (widget.equipment.any((e) => !e.inStock)) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Out-of-stock models cannot be selected for new orders.',
+                        style: NexusTextStyles.caption(),
+                      ),
+                    ],
+                  ],
+                  if (_selectedPlan.type == ServiceType.dialUp) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: NexusColors.dialUpBg,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Existing Nexus Landline?',
+                                  style: NexusTextStyles.bodyMedium(
+                                    color: NexusColors.dialUpText,
+                                  ),
+                                ),
+                                Text(
+                                  _hasLandline
+                                      ? 'Technical checks Internet only'
+                                      : 'If unchecked, Technical verifies landline during survey',
+                                  style: NexusTextStyles.caption(),
+                                ),
+                              ],
+                            ),
+                          ),
+                          CupertinoSwitch(
+                            value: _hasLandline,
+                            onChanged: _submitting
+                                ? null
+                                : (v) => setState(() => _hasLandline = v),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Text('Connections / Equipment Qty',
+                      style: NexusTextStyles.caption()),
+                  const SizedBox(height: 6),
+                  Row(
                     children: [
                       IconButton(
                         visualDensity: VisualDensity.compact,
                         onPressed: (!_submitting && _lines > 1)
-                            ? () => setState(() => _lines--)
+                            ? () => _setLines(_lines - 1)
                             : null,
-                        icon: const Icon(CupertinoIcons.minus_circle, size: 20),
+                        icon:
+                            const Icon(CupertinoIcons.minus_circle, size: 22),
                       ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Text(
-                          formatLineCount(_lines),
-                          style: NexusTextStyles.monoCode(fontSize: 15),
+                      Expanded(
+                        child: TextFormField(
+                          controller: _linesCtrl,
+                          enabled: !_submitting,
+                          textAlign: TextAlign.center,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                            LengthLimitingTextInputFormatter(5),
+                          ],
+                          decoration: const InputDecoration(
+                            hintText: '1',
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 10,
+                            ),
+                          ),
+                          onChanged: (v) {
+                            final parsed = int.tryParse(v.trim());
+                            if (parsed != null &&
+                                parsed >= 1 &&
+                                parsed <= 10000) {
+                              setState(() => _lines = parsed);
+                            }
+                          },
+                          validator: (v) {
+                            final parsed = int.tryParse((v ?? '').trim());
+                            if (parsed == null ||
+                                parsed < 1 ||
+                                parsed > 10000) {
+                              return 'Enter 1–10,000';
+                            }
+                            return null;
+                          },
                         ),
                       ),
                       IconButton(
                         visualDensity: VisualDensity.compact,
-                        onPressed:
-                            _submitting ? null : () => setState(() => _lines++),
-                        icon: const Icon(CupertinoIcons.plus_circle, size: 20),
+                        onPressed: (!_submitting && _lines < 10000)
+                            ? () => _setLines(_lines + 1)
+                            : null,
+                        icon: const Icon(CupertinoIcons.plus_circle, size: 22),
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final preset in const [
-                      (1, '1'),
-                      (10, '10 · 25%'),
-                      (15, '15 · 50%'),
-                      (25, '25 · 75%'),
-                      (51, '51 · 100%'),
-                    ])
-                      ChoiceChip(
-                        label: Text(preset.$2),
-                        selected: _lines == preset.$1,
-                        showCheckmark: false,
-                        shape: const StadiumBorder(),
-                        selectedColor: NexusColors.warningBg,
-                        side: BorderSide(
-                          color: _lines == preset.$1
-                              ? NexusColors.retailAccentText
-                                  .withValues(alpha: 0.45)
-                              : NexusColors.borderSubtle,
-                          width: _lines == preset.$1 ? 1.2 : 0.8,
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final preset in const [
+                        (1, '1'),
+                        (10, '10 · 25%'),
+                        (15, '15 · 50%'),
+                        (25, '25 · 75%'),
+                        (51, '51 · 100%'),
+                      ])
+                        ChoiceChip(
+                          label: Text(preset.$2),
+                          selected: _lines == preset.$1,
+                          showCheckmark: false,
+                          shape: const StadiumBorder(),
+                          selectedColor: NexusColors.warningBg,
+                          side: BorderSide(
+                            color: _lines == preset.$1
+                                ? NexusColors.retailAccentText
+                                    .withValues(alpha: 0.45)
+                                : NexusColors.borderSubtle,
+                            width: _lines == preset.$1 ? 1.2 : 0.8,
+                          ),
+                          labelStyle: NexusTextStyles.caption(
+                            color: _lines == preset.$1
+                                ? NexusColors.retailAccentText
+                                : NexusColors.textPrimary,
+                          ).copyWith(fontWeight: FontWeight.w600),
+                          onSelected: _submitting
+                              ? null
+                              : (_) {
+                                  HapticFeedback.selectionClick();
+                                  _setLines(preset.$1);
+                                },
                         ),
-                        labelStyle: NexusTextStyles.caption(
-                          color: _lines == preset.$1
-                              ? NexusColors.retailAccentText
-                              : NexusColors.textPrimary,
-                        ).copyWith(fontWeight: FontWeight.w600),
-                        onSelected: _submitting
-                            ? null
-                            : (_) {
-                                HapticFeedback.selectionClick();
-                                setState(() => _lines = preset.$1);
-                              },
-                      ),
-                  ],
-                ),
-              ],
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 12),
-          BentoCard(
-            padding: const EdgeInsets.all(14),
-            backgroundColor: NexusColors.surfaceMuted,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('ESTIMATED SECURITY DEPOSIT',
-                    style: NexusTextStyles.eyebrow()),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        waiverPct > 0
-                            ? 'Gross ${formatUsd(grossDeposit)} · $waiverPct% Bulk Waiver'
-                            : 'Standard security deposit',
-                        style: NexusTextStyles.caption(),
+            const SizedBox(height: 12),
+            BentoCard(
+              padding: const EdgeInsets.all(14),
+              backgroundColor: NexusColors.surfaceMuted,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'ESTIMATED DEPOSIT & FIRST INVOICE',
+                    style: NexusTextStyles.eyebrow(),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          waiverPct > 0
+                              ? 'Gross ${formatUsd(grossDeposit)} · $waiverPct% Bulk Waiver'
+                              : 'Standard security deposit',
+                          style: NexusTextStyles.caption(),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      formatUsd(netDeposit),
-                      style: NexusTextStyles.metricHero(
-                        fontSize: 20,
-                        color: NexusColors.successText,
+                      const SizedBox(width: 8),
+                      Text(
+                        formatUsd(netDeposit),
+                        style: NexusTextStyles.metricHero(
+                          fontSize: 20,
+                          color: NexusColors.successText,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const Divider(height: 16),
-                _BreakdownLine(
-                  'Plan Monthly Fee (${formatLineCount(_lines)})',
-                  formatUsd(roundUsd(_selectedPlan.price * _lines)),
-                ),
-              ],
+                    ],
+                  ),
+                  const Divider(height: 16),
+                  _BreakdownLine(
+                    'Plan Cycle Rental (${formatLineCount(effectiveLines)}$cycleSuffix)',
+                    formatUsd(planCycleRental),
+                  ),
+                  _BreakdownLine(
+                    'Service Tax (12.24%)',
+                    formatUsd(serviceTax),
+                  ),
+                  _BreakdownLine(
+                    'Estimated First Invoice',
+                    formatUsd(estimatedFirstInvoice),
+                    bold: true,
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 14),
-          NexusPrimaryButton(
-            label: _submitting ? 'Creating Order...' : 'Create Order',
-            color: NexusColors.retailAccent,
-            isLoading: _submitting,
-            onPressed: _submitting ? null : _submit,
-          ),
-        ],
+            const SizedBox(height: 14),
+            NexusPrimaryButton(
+              label: _submitting ? 'Creating Order...' : 'Create Order',
+              color: NexusColors.retailAccent,
+              isLoading: _submitting,
+              onPressed: canSubmit ? _submit : null,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1017,14 +1667,13 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
   static const _methods = [
     ('Cash', 'Cash'),
     ('BankTransfer', 'Bank Transfer'),
-    ('Card', 'Card'),
     ('Cheque', 'Cheque'),
   ];
 
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _refCtrl;
   late final TextEditingController _noteCtrl;
-  final String _operationId = generateOperationId('DEP');
+  late String _operationId;
 
   late final double _requiredDeposit;
   late final bool _isWaived;
@@ -1034,6 +1683,7 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
   @override
   void initState() {
     super.initState();
+    _operationId = generateOperationId('DEP');
     _requiredDeposit = roundUsd(
       (widget.order.depositRequired - widget.order.depositCollected)
           .clamp(0.0, 999999.0),
@@ -1052,6 +1702,10 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
           ? '100% bulk deposit waiver submission'
           : 'Deposit collected at Store Counter',
     );
+  }
+
+  void _refreshOperationId() {
+    _operationId = generateOperationId('DEP');
   }
 
   @override
@@ -1136,23 +1790,11 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
                   if (!_isWaived) ...[
                     Text('Payment Method', style: NexusTextStyles.caption()),
                     const SizedBox(height: 8),
-                    Column(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
-                        Row(
-                          children: [
-                            Expanded(child: _buildMethodChip(_methods[0])),
-                            const SizedBox(width: 8),
-                            Expanded(child: _buildMethodChip(_methods[1])),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            Expanded(child: _buildMethodChip(_methods[2])),
-                            const SizedBox(width: 8),
-                            Expanded(child: _buildMethodChip(_methods[3])),
-                          ],
-                        ),
+                        for (final m in _methods) _buildMethodChip(m),
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -1191,6 +1833,7 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
                     enabled: !_submitting,
                     maxLength: 100,
                     textInputAction: TextInputAction.next,
+                    onChanged: (_) => _refreshOperationId(),
                     decoration: InputDecoration(
                       hintText: 'DEP-${widget.order.code}',
                       counterText: '',
@@ -1210,6 +1853,7 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
                     enabled: !_submitting,
                     maxLength: 500,
                     textInputAction: TextInputAction.done,
+                    onChanged: (_) => _refreshOperationId(),
                     decoration: const InputDecoration(
                       hintText: 'Counter note for Billing review',
                       counterText: '',
@@ -1224,7 +1868,7 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
               label: _submitting
                   ? 'Submitting...'
                   : _isWaived
-                      ? 'Submit \$0.00 Waiver'
+                      ? 'Submit Waiver'
                       : 'Submit ${formatUsd(_requiredDeposit)} (${friendlyMethodLabel(_method)})',
               color: NexusColors.retailAccent,
               icon: CupertinoIcons.checkmark_shield_fill,
@@ -1240,15 +1884,7 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
   Widget _buildMethodChip((String, String) method) {
     final selected = _method == method.$1;
     return ChoiceChip(
-      label: SizedBox(
-        width: double.infinity,
-        child: Center(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(method.$2),
-          ),
-        ),
-      ),
+      label: Text(method.$2),
       selected: selected,
       showCheckmark: false,
       shape: const StadiumBorder(),
@@ -1267,6 +1903,7 @@ class _SubmitDepositSheetState extends State<_SubmitDepositSheet> {
           ? null
           : (_) {
               HapticFeedback.selectionClick();
+              _refreshOperationId();
               setState(() => _method = method.$1);
             },
     );
@@ -1290,7 +1927,6 @@ class _SubmitExtraFeeSheetState extends State<_SubmitExtraFeeSheet> {
   static const _methods = [
     ('Cash', 'Cash'),
     ('BankTransfer', 'Bank Transfer'),
-    ('Card', 'Card'),
     ('Cheque', 'Cheque'),
   ];
 
@@ -1298,7 +1934,7 @@ class _SubmitExtraFeeSheetState extends State<_SubmitExtraFeeSheet> {
   late final TextEditingController _refCtrl;
   final _noteCtrl =
       TextEditingController(text: 'Post-survey charge collected in store');
-  final String _operationId = generateOperationId('ADJ');
+  late String _operationId;
 
   late final double _remaining;
   String _method = 'Cash';
@@ -1307,11 +1943,16 @@ class _SubmitExtraFeeSheetState extends State<_SubmitExtraFeeSheet> {
   @override
   void initState() {
     super.initState();
+    _operationId = generateOperationId('ADJ');
     _remaining = roundUsd(
       (widget.order.additionalChargeTotal - widget.order.additionalChargePaid)
           .clamp(0.0, 999999.0),
     );
     _refCtrl = TextEditingController(text: 'ADJ-${widget.order.code}');
+  }
+
+  void _refreshOperationId() {
+    _operationId = generateOperationId('ADJ');
   }
 
   @override
@@ -1396,23 +2037,11 @@ class _SubmitExtraFeeSheetState extends State<_SubmitExtraFeeSheet> {
                 children: [
                   Text('Payment Method', style: NexusTextStyles.caption()),
                   const SizedBox(height: 8),
-                  Column(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
-                      Row(
-                        children: [
-                          Expanded(child: _buildMethodChip(_methods[0])),
-                          const SizedBox(width: 8),
-                          Expanded(child: _buildMethodChip(_methods[1])),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          Expanded(child: _buildMethodChip(_methods[2])),
-                          const SizedBox(width: 8),
-                          Expanded(child: _buildMethodChip(_methods[3])),
-                        ],
-                      ),
+                      for (final m in _methods) _buildMethodChip(m),
                     ],
                   ),
                   const SizedBox(height: 12),
@@ -1423,6 +2052,7 @@ class _SubmitExtraFeeSheetState extends State<_SubmitExtraFeeSheet> {
                     enabled: !_submitting,
                     maxLength: 100,
                     textInputAction: TextInputAction.next,
+                    onChanged: (_) => _refreshOperationId(),
                     decoration: InputDecoration(
                       hintText: 'ADJ-${widget.order.code}',
                       counterText: '',
@@ -1442,6 +2072,7 @@ class _SubmitExtraFeeSheetState extends State<_SubmitExtraFeeSheet> {
                     enabled: !_submitting,
                     maxLength: 500,
                     textInputAction: TextInputAction.done,
+                    onChanged: (_) => _refreshOperationId(),
                     decoration: const InputDecoration(
                       hintText: 'Counter note for Billing review',
                       counterText: '',
@@ -1470,15 +2101,7 @@ class _SubmitExtraFeeSheetState extends State<_SubmitExtraFeeSheet> {
   Widget _buildMethodChip((String, String) method) {
     final selected = _method == method.$1;
     return ChoiceChip(
-      label: SizedBox(
-        width: double.infinity,
-        child: Center(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(method.$2),
-          ),
-        ),
-      ),
+      label: Text(method.$2),
       selected: selected,
       showCheckmark: false,
       shape: const StadiumBorder(),
@@ -1497,6 +2120,7 @@ class _SubmitExtraFeeSheetState extends State<_SubmitExtraFeeSheet> {
           ? null
           : (_) {
               HapticFeedback.selectionClick();
+              _refreshOperationId();
               setState(() => _method = method.$1);
             },
     );
@@ -1684,18 +2308,159 @@ class _CancelOrderSheetState extends State<_CancelOrderSheet> {
   }
 }
 
+class _DeletePendingRequestSheet extends StatefulWidget {
+  const _DeletePendingRequestSheet({
+    required this.req,
+    required this.cityLabel,
+    required this.onDeleted,
+  });
+
+  final ServiceRequestModel req;
+  final String cityLabel;
+  final Future<void> Function() onDeleted;
+
+  @override
+  State<_DeletePendingRequestSheet> createState() =>
+      _DeletePendingRequestSheetState();
+}
+
+class _DeletePendingRequestSheetState
+    extends State<_DeletePendingRequestSheet> {
+  bool _submitting = false;
+
+  Future<void> _deleteRequest() async {
+    if (_submitting) return;
+    final repo = NexusScope.read(context).repository;
+    setState(() => _submitting = true);
+    try {
+      await repo.deletePendingRequest(widget.req.id);
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+      await widget.onDeleted();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _submitting = false);
+      showNexusToast(
+        context,
+        e is NexusApiException
+            ? e.message
+            : 'Unable to delete pending request. Please try again.',
+        isError: true,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final req = widget.req;
+    return PopScope(
+      canPop: !_submitting,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          BentoCard(
+            padding: const EdgeInsets.all(14),
+            backgroundColor: NexusColors.dangerBg,
+            borderColor: NexusColors.dangerText.withValues(alpha: 0.25),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(top: 1),
+                  child: Icon(
+                    CupertinoIcons.exclamationmark_triangle_fill,
+                    size: 18,
+                    color: NexusColors.dangerText,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Remove unconfirmed request?',
+                        style: NexusTextStyles.bodyMedium(
+                          color: NexusColors.dangerText,
+                        ).copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'Deleting REQ-#${req.id} releases any reserved equipment and cannot be undone.',
+                        style: NexusTextStyles.caption(
+                          color: NexusColors.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          BentoCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _BreakdownLine('Customer', req.customerName),
+                _BreakdownLine('Plan', req.planName),
+                _BreakdownLine(
+                  'Territory',
+                  '${widget.cityLabel} (${req.cityCode})',
+                ),
+                _BreakdownLine('Lines', formatLineCount(req.connectionCount)),
+                if (req.requestedProductName != null &&
+                    req.requestedProductName!.isNotEmpty)
+                  _BreakdownLine('Hardware', req.requestedProductName!),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: NexusSecondaryButton(
+                  label: 'Keep Request',
+                  compact: true,
+                  onPressed:
+                      _submitting ? null : () => Navigator.of(context).pop(),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: NexusPrimaryButton(
+                  label: _submitting ? 'Deleting...' : 'Delete Request',
+                  compact: true,
+                  color: NexusColors.dangerText,
+                  icon: CupertinoIcons.trash,
+                  isLoading: _submitting,
+                  onPressed: _submitting ? null : _deleteRequest,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _RequestCard extends StatelessWidget {
   const _RequestCard({
     required this.req,
     required this.cityLabel,
     required this.confirming,
     required this.onConfirm,
+    required this.onDelete,
   });
 
   final ServiceRequestModel req;
   final String cityLabel;
   final bool confirming;
   final VoidCallback onConfirm;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -1762,13 +2527,31 @@ class _RequestCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 12),
-          NexusPrimaryButton(
-            label: confirming ? 'Confirming...' : 'Confirm & Create Order',
-            compact: true,
-            color: NexusColors.retailAccent,
-            icon: CupertinoIcons.checkmark_seal_fill,
-            isLoading: confirming,
-            onPressed: confirming ? null : onConfirm,
+          Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: NexusPrimaryButton(
+                  label: confirming ? 'Confirming...' : 'Confirm Order',
+                  compact: true,
+                  color: NexusColors.retailAccent,
+                  icon: CupertinoIcons.checkmark_seal_fill,
+                  isLoading: confirming,
+                  onPressed: confirming ? null : onConfirm,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: NexusSecondaryButton(
+                  label: 'Delete',
+                  compact: true,
+                  icon: CupertinoIcons.trash,
+                  foregroundColor: NexusColors.dangerText,
+                  onPressed: confirming ? null : onDelete,
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -1781,23 +2564,30 @@ class _OrderCard extends StatelessWidget {
     required this.order,
     required this.workflow,
     required this.cityLabel,
+    required this.hasSubmittedFeedback,
     required this.onTap,
     required this.onSubmitDeposit,
     required this.onSubmitExtraFee,
-    required this.onCancelOrder,
+    this.onRate,
   });
 
   final OrderModel order;
   final OrderWorkflowModel? workflow;
   final String cityLabel;
+  final bool hasSubmittedFeedback;
   final VoidCallback onTap;
   final VoidCallback onSubmitDeposit;
   final VoidCallback onSubmitExtraFee;
-  final VoidCallback onCancelOrder;
+  final VoidCallback? onRate;
 
   @override
   Widget build(BuildContext context) {
     final canSubmitDeposit = order.status == 'Pending';
+    final depositRemaining = roundUsd(
+      (order.depositRequired - order.depositCollected)
+          .clamp(0.0, double.infinity),
+    );
+    final isDepositWaived = depositRemaining <= 0;
     final extraRemaining = roundUsd(
       (order.additionalChargeTotal - order.additionalChargePaid)
           .clamp(0.0, double.infinity),
@@ -1808,9 +2598,8 @@ class _OrderCard extends StatelessWidget {
     final hasPendingStage2 =
         order.hasPendingStage2Payment || pendingStage2 != null;
     final rejectedStage2 = workflow?.latestRejectedStage2;
-    final canCancel = order.status != 'Connected' &&
-        order.status != 'Cancelled' &&
-        order.status != 'NotFeasible';
+    final canRate =
+        order.status == 'Connected' && !hasSubmittedFeedback && onRate != null;
 
     return BentoCard(
       onTap: onTap,
@@ -1821,6 +2610,12 @@ class _OrderCard extends StatelessWidget {
             badges: [
               ServiceTypeBadge(type: order.type),
               StatusPill.forOrderStatus(order.status),
+              if (order.status == 'Connected' && hasSubmittedFeedback)
+                const StatusPill(
+                  label: 'Feedback Submitted',
+                  textColor: NexusColors.successText,
+                  backgroundColor: NexusColors.successBg,
+                ),
             ],
             trailing: const BentoChevronCircle(),
           ),
@@ -1904,67 +2699,15 @@ class _OrderCard extends StatelessWidget {
           ),
           if (canSubmitDeposit ||
               (isFinalBillingWithDue && !hasPendingStage2) ||
-              canCancel) ...[
+              canRate) ...[
             const Divider(height: 18),
-            if (canSubmitDeposit && canCancel)
-              Row(
-                children: [
-                  Expanded(
-                    flex: 3,
-                    child: NexusPrimaryButton(
-                      label: 'Submit Deposit',
-                      compact: true,
-                      color: NexusColors.retailAccent,
-                      icon: CupertinoIcons.money_dollar_circle_fill,
-                      onPressed: onSubmitDeposit,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 2,
-                    child: NexusSecondaryButton(
-                      label: 'Cancel',
-                      compact: true,
-                      icon: CupertinoIcons.xmark,
-                      foregroundColor: NexusColors.dangerText,
-                      onPressed: onCancelOrder,
-                    ),
-                  ),
-                ],
-              )
-            else if (canSubmitDeposit)
+            if (canSubmitDeposit)
               NexusPrimaryButton(
-                label: 'Submit Deposit',
+                label: isDepositWaived ? 'Submit Waiver' : 'Submit Deposit',
                 compact: true,
                 color: NexusColors.retailAccent,
                 icon: CupertinoIcons.money_dollar_circle_fill,
                 onPressed: onSubmitDeposit,
-              )
-            else if (isFinalBillingWithDue && !hasPendingStage2 && canCancel)
-              Row(
-                children: [
-                  Expanded(
-                    flex: 3,
-                    child: NexusPrimaryButton(
-                      label: 'Extra Fee · ${formatUsd(extraRemaining)}',
-                      compact: true,
-                      color: NexusColors.retailAccent,
-                      icon: CupertinoIcons.money_dollar_circle_fill,
-                      onPressed: onSubmitExtraFee,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 2,
-                    child: NexusSecondaryButton(
-                      label: 'Cancel',
-                      compact: true,
-                      icon: CupertinoIcons.xmark,
-                      foregroundColor: NexusColors.dangerText,
-                      onPressed: onCancelOrder,
-                    ),
-                  ),
-                ],
               )
             else if (isFinalBillingWithDue && !hasPendingStage2)
               NexusPrimaryButton(
@@ -1974,13 +2717,51 @@ class _OrderCard extends StatelessWidget {
                 icon: CupertinoIcons.money_dollar_circle_fill,
                 onPressed: onSubmitExtraFee,
               )
-            else if (canCancel)
-              NexusSecondaryButton(
-                label: 'Cancel Order',
-                compact: true,
-                icon: CupertinoIcons.xmark,
-                foregroundColor: NexusColors.dangerText,
-                onPressed: onCancelOrder,
+            else if (canRate)
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Record customer feedback',
+                      style: NexusTextStyles.caption(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Material(
+                    color: NexusColors.warningBg,
+                    borderRadius: BorderRadius.circular(999),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: onRate,
+                      borderRadius: BorderRadius.circular(999),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              CupertinoIcons.star_fill,
+                              size: 13,
+                              color: NexusColors.retailAccentText,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Rate',
+                              style: NexusTextStyles.caption(
+                                color: NexusColors.retailAccentText,
+                              ).copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
           ],
         ],

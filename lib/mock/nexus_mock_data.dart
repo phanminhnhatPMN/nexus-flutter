@@ -8,8 +8,8 @@ enum NexusRole {
     shortLabel: 'Public',
     demoUsername: 'guest',
     displayName: 'Guest Visitor',
-    subtitle: 'Catalog & Order Tracking',
-    defaultRoute: '/public/home',
+    subtitle: 'Sign In',
+    defaultRoute: '/auth/login',
     accent: NexusColors.publicAccent,
   ),
   customer(
@@ -130,7 +130,6 @@ class ServicePlanModel {
     this.stdCallRate = 0,
     this.mobileMsgRate = 0,
     this.active = true,
-    this.advancePerConnection,
   });
 
   final int id;
@@ -145,13 +144,13 @@ class ServicePlanModel {
   final double stdCallRate;
   final double mobileMsgRate;
   final bool active;
-  final double? advancePerConnection;
 
   String get validityLabel => switch (validityMonths) {
     1 => 'Monthly',
     3 => 'Quarterly',
     6 => 'Half-Yearly',
-    _ => 'Yearly',
+    12 => 'Yearly',
+    _ => 'Per Cycle',
   };
 }
 
@@ -168,6 +167,9 @@ class CustomerModel {
     required this.status,
     this.taxId,
     this.contactPerson,
+    this.portalUsername,
+    this.portalPasswordChangedByUser = false,
+    this.temporaryPassword,
   });
 
   final int id;
@@ -181,6 +183,9 @@ class CustomerModel {
   final String status; // ACTIVE | SUSPENDED
   final String? taxId;
   final String? contactPerson;
+  final String? portalUsername;
+  final bool portalPasswordChangedByUser;
+  final String? temporaryPassword;
 }
 
 class ServiceRequestModel {
@@ -269,6 +274,7 @@ class OrderModel {
     this.additionalChargeTotal = 0,
     this.additionalChargePaid = 0,
     this.hasPendingStage2Payment = false,
+    this.hasFeedback = false,
     this.requestedProductId,
     this.requestedProductName,
   });
@@ -301,6 +307,7 @@ class OrderModel {
   final double additionalChargeTotal;
   final double additionalChargePaid;
   final bool hasPendingStage2Payment;
+  final bool hasFeedback;
   final int? requestedProductId;
   final String? requestedProductName;
 
@@ -320,6 +327,7 @@ class OrderModel {
     double? additionalChargeTotal,
     double? additionalChargePaid,
     bool? hasPendingStage2Payment,
+    bool? hasFeedback,
     int? requestedProductId,
     String? requestedProductName,
   }) =>
@@ -354,6 +362,7 @@ class OrderModel {
         additionalChargePaid: additionalChargePaid ?? this.additionalChargePaid,
         hasPendingStage2Payment:
             hasPendingStage2Payment ?? this.hasPendingStage2Payment,
+        hasFeedback: hasFeedback ?? this.hasFeedback,
         requestedProductId: requestedProductId ?? this.requestedProductId,
         requestedProductName: requestedProductName ?? this.requestedProductName,
       );
@@ -426,7 +435,7 @@ class EquipmentModel {
   final bool active;
   final int pendingAllocations;
 
-  bool get isLowStock => quantityInStock <= 5;
+  bool get isLowStock => quantityInStock < 10;
 }
 
 class InvoiceModel {
@@ -442,8 +451,15 @@ class InvoiceModel {
     required this.totalAmount,
     required this.paidAmount,
     required this.dueAmount,
-    required this.status, // Unpaid | PartiallyPaid | Paid | RolledOver
+    required this.status, // Unpaid | Paid | RolledOver
     this.billingPeriodEndIso,
+    this.paidAt,
+    this.dueDate,
+    this.discountAmount = 0,
+    this.discountPercent = 0,
+    this.localMinutes = 0,
+    this.stdMinutes = 0,
+    this.mobileMinutes = 0,
   });
 
   final int id;
@@ -459,6 +475,13 @@ class InvoiceModel {
   final double dueAmount;
   final String status;
   final String? billingPeriodEndIso;
+  final String? paidAt;
+  final String? dueDate;
+  final double discountAmount;
+  final int discountPercent;
+  final int localMinutes;
+  final int stdMinutes;
+  final int mobileMinutes;
 }
 
 class PaymentRecordModel {
@@ -491,6 +514,20 @@ class PaymentRecordModel {
   final String? reversalReason;
 }
 
+DateTime? _parseUtcDateTimestamp(String? raw) {
+  if (raw == null) return null;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed == '—') return null;
+  var parsed = DateTime.tryParse(trimmed);
+  if (parsed == null && trimmed.endsWith(' UTC')) {
+    final body =
+        trimmed.substring(0, trimmed.length - 4).replaceFirst(' ', 'T');
+    final normalized = body.length == 16 ? '$body:00Z' : '${body}Z';
+    parsed = DateTime.tryParse(normalized);
+  }
+  return parsed?.toUtc();
+}
+
 class BillingAccountModel {
   const BillingAccountModel({
     required this.accountId,
@@ -502,7 +539,7 @@ class BillingAccountModel {
     required this.cityCode,
     required this.connectionCount,
     required this.connectionStatus,
-    required this.invoiceStatus, // NotBilled | Unpaid | PartiallyPaid | Paid
+    required this.invoiceStatus, // NotBilled | Unpaid | Paid
     required this.currentTotal,
     required this.currentPaid,
     required this.currentDue,
@@ -513,6 +550,14 @@ class BillingAccountModel {
     this.latestInvoiceId,
     this.latestInvoiceNumber,
     this.dueDate,
+    this.paidAt,
+    this.refundAmount = 0,
+    this.refundedAt,
+    this.localMinutes = 0,
+    this.stdMinutes = 0,
+    this.mobileMinutes = 0,
+    this.discountAmount = 0,
+    this.discountPercent = 0,
   });
 
   final String accountId;
@@ -535,13 +580,60 @@ class BillingAccountModel {
   final int? latestInvoiceId;
   final String? latestInvoiceNumber;
   final String? dueDate;
+  final String? paidAt;
+  final double refundAmount;
+  final String? refundedAt;
+  final int localMinutes;
+  final int stdMinutes;
+  final int mobileMinutes;
+  final double discountAmount;
+  final int discountPercent;
 
   bool get isPayable =>
       invoiceStatus != 'NotBilled' &&
       latestInvoiceId != null &&
       currentDue > 0;
 
-  BillingAccountModel copyWith({double? depositHeld}) => BillingAccountModel(
+  bool get isOverdue {
+    if (!isPayable) return false;
+    final parsedDueDate = _parseUtcDateTimestamp(dueDate);
+    if (parsedDueDate == null) return false;
+    return parsedDueDate.isBefore(DateTime.now().toUtc());
+  }
+
+  /// Latest non-reversed payment timestamp, falling back to invoice `paidAt`.
+  String? get lastPaymentTimestamp {
+    for (final p in payments) {
+      if (!p.isReversed && p.paidAt.trim().isNotEmpty && p.paidAt.trim() != '—') {
+        return p.paidAt;
+      }
+    }
+    if (paidAt != null && paidAt!.trim().isNotEmpty && paidAt!.trim() != '—') {
+      return paidAt;
+    }
+    if (invoices.isNotEmpty) {
+      final invPaid = invoices.first.paidAt;
+      if (invPaid != null && invPaid.trim().isNotEmpty && invPaid.trim() != '—') {
+        return invPaid;
+      }
+    }
+    return null;
+  }
+
+  /// End of the latest billed period (= start of the next billing cycle).
+  String? get nextBillingCycleIso {
+    if (invoices.isEmpty) return null;
+    final endIso = invoices.first.billingPeriodEndIso?.trim();
+    if (endIso != null && endIso.isNotEmpty) return endIso;
+    return null;
+  }
+
+  BillingAccountModel copyWith({
+    double? depositHeld,
+    double? refundAmount,
+    String? refundedAt,
+  }) =>
+      BillingAccountModel(
         accountId: accountId,
         orderCode: orderCode,
         customerName: customerName,
@@ -562,12 +654,52 @@ class BillingAccountModel {
         latestInvoiceId: latestInvoiceId,
         latestInvoiceNumber: latestInvoiceNumber,
         dueDate: dueDate,
+        paidAt: paidAt,
+        refundAmount: refundAmount ?? this.refundAmount,
+        refundedAt: refundedAt ?? this.refundedAt,
+        localMinutes: localMinutes,
+        stdMinutes: stdMinutes,
+        mobileMinutes: mobileMinutes,
+        discountAmount: discountAmount,
+        discountPercent: discountPercent,
       );
 
   double get paymentProgress {
     if (currentTotal <= 0) return invoiceStatus == 'NotBilled' ? 0 : 1;
     return (currentPaid / currentTotal).clamp(0.0, 1.0);
   }
+}
+
+class DepositTransactionModel {
+  const DepositTransactionModel({
+    required this.kind,
+    required this.amount,
+    required this.reference,
+    required this.method,
+    this.actor,
+    required this.at,
+    this.note = '',
+    this.collectedAfter = 0,
+    this.refundedAfter = 0,
+    this.retailShopId,
+    this.id,
+    this.operationId,
+    this.sourceInvoiceId,
+  });
+
+  final String kind; // Collection | Refund
+  final double amount;
+  final String reference;
+  final String method;
+  final String? actor;
+  final String at;
+  final String note;
+  final double collectedAfter;
+  final double refundedAfter;
+  final int? retailShopId;
+  final int? id;
+  final String? operationId;
+  final int? sourceInvoiceId;
 }
 
 class DepositLedgerModel {
@@ -583,12 +715,12 @@ class DepositLedgerModel {
     required this.requiredAmount,
     required this.collectedAmount,
     required this.refundedAmount,
-    required this.status, // Uncollected | PartiallyCollected | Collected | Waived | RefundPending | Refunded | Closed | NeedsReconciliation
+    required this.status, // Uncollected | PartiallyCollected | Collected | Waived | RefundPending | Refunded | Closed
     required this.lastUpdated,
     this.remainingToCollectOverride,
     this.refundableAmountOverride,
-    this.needsReconciliation = false,
     this.connectionStatus,
+    this.transactions = const [],
   });
 
   final String orderCode;
@@ -606,14 +738,13 @@ class DepositLedgerModel {
   final String lastUpdated;
   final double? remainingToCollectOverride;
   final double? refundableAmountOverride;
-  final bool needsReconciliation;
   final String? connectionStatus;
+  final List<DepositTransactionModel> transactions;
 
   double get balanceHeld =>
       (collectedAmount - refundedAmount).clamp(0.0, double.infinity);
 
   double get remainingToCollect {
-    if (needsReconciliation) return 0.0;
     final closed = orderStatus == 'Cancelled' ||
         orderStatus == 'NotFeasible' ||
         connectionStatus == 'PermanentlyInactive';
@@ -623,7 +754,6 @@ class DepositLedgerModel {
   }
 
   double get refundableAmount {
-    if (needsReconciliation) return 0.0;
     final raw = refundableAmountOverride ??
         (status == 'RefundPending' ? balanceHeld : 0.0);
     return raw < 0 ? 0.0 : raw;
@@ -647,6 +777,8 @@ class PlanChangeRequestModel {
     this.currentPlanPrice,
     this.targetPlanId,
     this.targetPlanPrice,
+    this.requestedById,
+    this.reviewedById,
     this.reviewedByName,
     this.reviewedAt,
   });
@@ -666,6 +798,8 @@ class PlanChangeRequestModel {
   final double? currentPlanPrice;
   final int? targetPlanId;
   final double? targetPlanPrice;
+  final int? requestedById;
+  final int? reviewedById;
   final String? reviewedByName;
   final String? reviewedAt;
 }
@@ -835,6 +969,8 @@ abstract final class NexusMockData {
       status: 'ACTIVE',
       taxId: '0109283746',
       contactPerson: 'Tran Minh B',
+      portalUsername: 'customer.demo',
+      portalPasswordChangedByUser: true,
     ),
     CustomerModel(
       id: 2,
@@ -848,6 +984,8 @@ abstract final class NexusMockData {
       status: 'ACTIVE',
       taxId: '0311223344',
       contactPerson: 'Le Hoang Nam',
+      portalUsername: 'viettech.solutions.ltd',
+      portalPasswordChangedByUser: false,
     ),
     CustomerModel(
       id: 3,
@@ -931,6 +1069,7 @@ abstract final class NexusMockData {
       accountId: 'B101000000000001',
       activatedAt: '2026-11-20 14:05 UTC',
       assignedProductName: 'Nexus Fiber ONT X2',
+      hasFeedback: true,
       feedbackRating: 5,
       feedbackComment: 'Fast provisioning and stable 10-line corporate throughput.',
       timeline: [
@@ -1088,6 +1227,7 @@ abstract final class NexusMockData {
 
   static const List<ConnectionModel> connections = [
     ConnectionModel(
+      id: 1,
       accountId: 'B101000000000001',
       orderCode: 'B0000000001',
       customerName: 'Tran Minh B',
@@ -1103,6 +1243,7 @@ abstract final class NexusMockData {
       refundStatus: 'Held',
     ),
     ConnectionModel(
+      id: 2,
       accountId: 'D102000000000009',
       orderCode: 'D0000000009',
       customerName: 'Tran Minh B',
@@ -1118,6 +1259,7 @@ abstract final class NexusMockData {
       refundStatus: 'Held',
     ),
     ConnectionModel(
+      id: 3,
       accountId: 'T103000000000004',
       orderCode: 'T0000000004',
       customerName: 'Nguyen Lan Anh',
@@ -1184,10 +1326,10 @@ abstract final class NexusMockData {
       cityCode: '101',
       connectionCount: 10,
       connectionStatus: 'Active',
-      invoiceStatus: 'PartiallyPaid',
+      invoiceStatus: 'Unpaid',
       currentTotal: 2525.40,
-      currentPaid: 1000.00,
-      currentDue: 1525.40,
+      currentPaid: 0.00,
+      currentDue: 2525.40,
       depositHeld: 3750.00,
       refundStatus: 'Held',
       latestInvoiceId: 202,
@@ -1203,9 +1345,9 @@ abstract final class NexusMockData {
           taxAmount: 275.40,
           previousDueBalance: 0.00,
           totalAmount: 2525.40,
-          paidAmount: 1000.00,
-          dueAmount: 1525.40,
-          status: 'PartiallyPaid',
+          paidAmount: 0.00,
+          dueAmount: 2525.40,
+          status: 'Unpaid',
         ),
         InvoiceModel(
           id: 198,
@@ -1224,15 +1366,7 @@ abstract final class NexusMockData {
       ],
       payments: [
         PaymentRecordModel(
-          receiptCode: 'PAY-0000000003',
-          invoiceNumber: 'INV-2026-1201',
-          amount: 1000.00,
-          paidAt: '2026-12-01 16:40 UTC',
-          channel: 'CustomerPortal',
-          actor: 'customer.demo',
-          note: 'Partial online settlement via Customer Portal',
-        ),
-        PaymentRecordModel(
+          id: 1,
           receiptCode: 'PAY-0000000001',
           invoiceNumber: 'INV-2026-1101',
           amount: 2525.40,
@@ -1315,6 +1449,7 @@ abstract final class NexusMockData {
       ],
       payments: [
         PaymentRecordModel(
+          id: 2,
           receiptCode: 'PAY-0000000002',
           invoiceNumber: 'INV-2026-1008',
           amount: 101.02,
@@ -1342,6 +1477,20 @@ abstract final class NexusMockData {
       refundedAmount: 0.00,
       status: 'Collected',
       lastUpdated: '2026-11-19 10:20 UTC',
+      transactions: [
+        DepositTransactionModel(
+          id: 1,
+          kind: 'Collection',
+          amount: 3750.00,
+          reference: 'DEP-RCP-0001',
+          method: 'BankTransfer',
+          actor: 'billing.demo',
+          at: '2026-11-19 10:20 UTC',
+          note: 'Verified corporate deposit receipt.',
+          collectedAfter: 3750.00,
+          refundedAfter: 0.00,
+        ),
+      ],
     ),
     DepositLedgerModel(
       orderCode: 'B0000000004',
@@ -1403,6 +1552,20 @@ abstract final class NexusMockData {
       refundedAmount: 0.00,
       status: 'RefundPending',
       lastUpdated: '2026-11-25 17:00 UTC',
+      transactions: [
+        DepositTransactionModel(
+          id: 2,
+          kind: 'Collection',
+          amount: 500.00,
+          reference: 'DEP-RCP-0004',
+          method: 'Cash',
+          actor: 'billing.demo',
+          at: '2026-08-12 09:30 UTC',
+          note: 'Initial security deposit verified.',
+          collectedAfter: 500.00,
+          refundedAfter: 0.00,
+        ),
+      ],
     ),
   ];
 
@@ -1418,6 +1581,11 @@ abstract final class NexusMockData {
       requestedAt: '2026-12-02 08:30 UTC',
       status: 'Pending',
       note: 'Client upgrading 10-line branch to 8 Mbps SLA.',
+      connectionId: 1,
+      currentPlanId: 1,
+      currentPlanPrice: 225.00,
+      targetPlanId: 2,
+      targetPlanPrice: 620.00,
     ),
     PlanChangeRequestModel(
       id: 302,
@@ -1430,6 +1598,11 @@ abstract final class NexusMockData {
       requestedAt: '2026-12-01 19:20 UTC',
       status: 'Pending',
       note: 'Need unmetered hours before month-end audit.',
+      connectionId: 2,
+      currentPlanId: 4,
+      currentPlanPrice: 130.00,
+      targetPlanId: 5,
+      targetPlanPrice: 360.00,
     ),
   ];
 
@@ -1449,6 +1622,7 @@ abstract final class NexusMockData {
       role: 'Retail',
       shopName: 'Hanoi Ba Dinh Shop',
       active: true,
+      retailShopId: 1,
     ),
     StaffAccountModel(
       id: 3,
@@ -1481,6 +1655,7 @@ abstract final class NexusMockData {
       role: 'Retail',
       shopName: 'Da Nang Center',
       active: false,
+      retailShopId: 2,
     ),
     StaffAccountModel(
       id: 7,

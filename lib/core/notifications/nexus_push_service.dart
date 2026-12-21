@@ -82,7 +82,6 @@ class NexusPushService {
   );
 
   static const List<String> _allowedRoutePrefixes = <String>[
-    '/public/',
     '/customer/',
     '/retail/',
     '/technical/',
@@ -155,6 +154,10 @@ class NexusPushService {
     }
     var normalized = trimmed;
     var normalizedPath = uri.path;
+    final lowerPath = normalizedPath.toLowerCase();
+    if (lowerPath == '/public' || lowerPath.startsWith('/public/')) {
+      return null;
+    }
     if (normalizedPath == '/customer/billing' ||
         normalizedPath.startsWith('/customer/billing/')) {
       normalizedPath =

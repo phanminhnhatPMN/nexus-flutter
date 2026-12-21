@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:app_nexus_service/core/data/nexus_models.dart';
@@ -35,6 +37,7 @@ class MockNexusRepository implements NexusRepository {
   final List<DepositLedgerModel> _deposits = List.of(NexusMockData.deposits);
   final List<PlanChangeRequestModel> _planChanges =
       List.of(NexusMockData.planChanges);
+  final List<ConnectionLifecycleRequestModel> _lifecycleRequests = [];
   final List<StaffAccountModel> _employees = List.of(NexusMockData.staffAccounts);
   final List<OrderWorkflowModel> _workflowOrders = [];
   final Map<int, Uint8List> _documents = {};
@@ -43,8 +46,24 @@ class MockNexusRepository implements NexusRepository {
   final Map<String, int?> _notificationCustomerIds = {};
   final Map<String, Set<String>> _readNotificationIdsByActor = {};
   final Map<String, ({String actorKey, String platform})> _pushTokens = {};
+  final Map<String, String> _portalPasswords = {};
+  final Map<String, String> _staffPasswords = {};
+  final Random _credentialRandom = Random.secure();
   int _nextDocId = 103;
   int _nextId = 900;
+
+  static const Map<int, ({String code, String name, String cityCode})>
+      _mockRetailShops = {
+    1: (code: 'HN-01', name: 'Hanoi Ba Dinh Shop', cityCode: '101'),
+    2: (code: 'DN-02', name: 'Da Nang Center', cityCode: '103'),
+  };
+
+  static const Map<String, String> _canonicalCustomerTypes = {
+    'individual': 'Individual',
+    'corporate': 'Corporate',
+    'enterprise': 'Enterprise',
+    'government': 'Government',
+  };
 
   CustomerProfileModel _customerProfile = const CustomerProfileModel(
     id: 1,
@@ -63,6 +82,17 @@ class MockNexusRepository implements NexusRepository {
   );
 
   void _seed() {
+    for (final customer in _customers) {
+      final username = customer.portalUsername?.trim().toLowerCase();
+      if (username != null && username.isNotEmpty) {
+        _portalPasswords[username] = 'Nexus-Demo-2026!';
+      }
+    }
+    for (final emp in _employees) {
+      if (emp.role.toLowerCase() != 'customer') {
+        _staffPasswords[emp.username.toLowerCase()] = 'Nexus-Demo-2026!';
+      }
+    }
     _documents[101] = kMockPngBytes;
     _documents[102] = kMockPngBytes;
 
@@ -83,14 +113,55 @@ class MockNexusRepository implements NexusRepository {
         depositHeld: 3750.00,
         refundStatus: 'Held',
         isOverdue: true,
-        overdueAmount: 1525.40,
+        overdueAmount: 2525.40,
       ),
       NexusMockData.connections[1],
       NexusMockData.connections[2],
     ]);
 
-    _feedbackByOrder['B0000000001'] = const [
-      OrderFeedbackItem(
+    _lifecycleRequests.addAll(const [
+      ConnectionLifecycleRequestModel(
+        id: 701,
+        connectionId: 1,
+        accountId: 'B101000000000001',
+        customerName: 'Tran Minh B',
+        customerPhone: '+84912345678',
+        serviceType: 'B',
+        planName: 'BB Basic',
+        currentConnectionStatus: 'Active',
+        action: 'Suspend',
+        reason: 'Overdue balance exceeding 15-day grace window.',
+        status: 'Pending',
+        requestedAt: '2026-12-03 10:15 UTC',
+        requestedById: 3,
+        requestedByName: 'Field Ops Engineer',
+        requestedByRole: 'Technical',
+      ),
+      ConnectionLifecycleRequestModel(
+        id: 702,
+        connectionId: 2,
+        accountId: 'D102000000000009',
+        customerName: 'Tran Minh B',
+        customerPhone: '+84912345678',
+        serviceType: 'D',
+        planName: 'Dial-Up 60 Hours',
+        currentConnectionStatus: 'TemporarilyInactive',
+        action: 'Suspend',
+        reason: 'Customer requested seasonal hold.',
+        status: 'Approved',
+        requestedAt: '2026-11-28 08:00 UTC',
+        requestedById: 2,
+        requestedByName: 'Retail Outlet #101',
+        requestedByRole: 'Retail',
+        reviewedById: 5,
+        reviewedByName: 'TechLead Demo',
+        reviewedAt: '2026-11-28 09:30 UTC',
+        reviewNote: 'Verified with account holder.',
+      ),
+    ]);
+
+    _feedbackByOrder['B0000000001'] = [
+      const OrderFeedbackItem(
         id: 1,
         rating: 5,
         comment: 'Fast provisioning and stable 10-line corporate throughput.',
@@ -944,14 +1015,21 @@ class MockNexusRepository implements NexusRepository {
       throw const NexusApiException(401, 'Invalid username or password.');
     }
     final normalized = username.trim().toLowerCase();
-    if (normalized == 'customer.demo') {
-      _session = const SessionState(
+    final matchedCustomer = _customers
+        .where((c) => c.portalUsername?.trim().toLowerCase() == normalized)
+        .firstOrNull;
+    if (matchedCustomer != null) {
+      final expected = _portalPasswords[normalized] ?? 'Nexus-Demo-2026!';
+      if (password != expected) {
+        throw const NexusApiException(401, 'Invalid username or password.');
+      }
+      _session = SessionState(
         csrfToken: 'mock-csrf-token',
-        username: 'customer.demo',
-        displayName: 'Tran Minh B',
+        username: matchedCustomer.portalUsername,
+        displayName: matchedCustomer.name,
         role: 'Customer',
-        customerId: 1,
-        customerCode: 'CUS-000001',
+        customerId: matchedCustomer.id,
+        customerCode: matchedCustomer.code,
       );
       return _session;
     }
@@ -961,6 +1039,10 @@ class MockNexusRepository implements NexusRepository {
     if (matched.isNotEmpty) {
       final emp = matched.first;
       if (!emp.active) {
+        throw const NexusApiException(401, 'Invalid username or password.');
+      }
+      final expected = _staffPasswords[normalized] ?? 'Nexus-Demo-2026!';
+      if (password != expected) {
         throw const NexusApiException(401, 'Invalid username or password.');
       }
       _session = SessionState(
@@ -973,6 +1055,10 @@ class MockNexusRepository implements NexusRepository {
     }
 
     if (normalized == _customerProfile.username.toLowerCase()) {
+      final expected = _portalPasswords[normalized] ?? 'Nexus-Demo-2026!';
+      if (password != expected) {
+        throw const NexusApiException(401, 'Invalid username or password.');
+      }
       _session = SessionState(
         csrfToken: 'mock-csrf-token',
         username: _customerProfile.username,
@@ -988,64 +1074,124 @@ class MockNexusRepository implements NexusRepository {
   }
 
   @override
-  Future<SessionState> registerCustomer({
-    required String name,
-    required String phone,
-    required String address,
-    required String cityCode,
-    required String username,
-    required String password,
-    String? email,
-    String? contactPerson,
-    String? taxId,
-    String? customerType,
-  }) async {
-    final newId = _customers.length + 1;
-    final code = 'CUS-${newId.toString().padLeft(6, '0')}';
-    final created = CustomerModel(
-      id: newId,
-      code: code,
-      name: name.trim(),
-      phone: phone.trim(),
-      address: address.trim(),
-      cityCode: cityCode.trim(),
-      email: email?.trim() ?? '',
-      customerType: customerType?.trim() ?? 'Individual',
-      status: 'ACTIVE',
-      taxId: taxId?.trim(),
-      contactPerson: contactPerson?.trim(),
-    );
-    _customers.insert(0, created);
-    _customerProfile = CustomerProfileModel(
-      id: newId,
-      code: code,
-      name: created.name,
-      phone: created.phone,
-      address: created.address,
-      cityCode: created.cityCode,
-      taxId: created.taxId,
-      email: created.email.isEmpty ? null : created.email,
-      contactPerson: created.contactPerson,
-      customerType: created.customerType,
-      status: 'ACTIVE',
-      username: username.trim().toLowerCase(),
-      active: true,
-    );
-    _session = SessionState(
-      csrfToken: 'mock-csrf-token',
-      username: _customerProfile.username,
-      displayName: _customerProfile.name,
-      role: 'Customer',
-      customerId: newId,
-      customerCode: code,
-    );
-    return _session;
-  }
-
-  @override
   Future<SessionState> logout() async {
     _session = SessionState.anonymous;
     return _session;
+  }
+
+  // --- Staff Self-Service Profile & Password ---
+
+  StaffAccountModel _requireAuthenticatedStaff() {
+    if (!_session.isAuthenticated) {
+      throw const NexusApiException(401, 'Authenticated session required.');
+    }
+    if (_session.nexusRole == NexusRole.public ||
+        _session.nexusRole == NexusRole.customer) {
+      throw const NexusApiException(403, 'Staff account required.');
+    }
+    final usernameKey = (_session.username ?? '').trim().toLowerCase();
+    final emp = _employees
+        .where((e) => e.username.toLowerCase() == usernameKey)
+        .firstOrNull;
+    if (emp == null || !emp.active) {
+      throw const NexusApiException(403, 'Staff account is inactive.');
+    }
+    return emp;
+  }
+
+  StaffProfileModel _toStaffProfile(StaffAccountModel emp) {
+    final shop = emp.retailShopId != null
+        ? _mockRetailShops[emp.retailShopId!]
+        : null;
+    return StaffProfileModel(
+      id: emp.id,
+      username: emp.username,
+      displayName: emp.displayName,
+      role: emp.role,
+      active: emp.active,
+      retailShopId: emp.retailShopId,
+      retailShopCode: shop?.code,
+      retailShopName: shop?.name,
+      retailShopCityCode: shop?.cityCode,
+    );
+  }
+
+  @override
+  Future<StaffProfileModel> getStaffProfile() async =>
+      _toStaffProfile(_requireAuthenticatedStaff());
+
+  @override
+  Future<StaffProfileModel> updateStaffProfile({
+    required String displayName,
+  }) async {
+    final emp = _requireAuthenticatedStaff();
+    final trimmed = displayName.trim();
+    if (trimmed.isEmpty) {
+      throw const NexusApiException(400, 'Display name is required.');
+    }
+    if (trimmed.length > 100) {
+      throw const NexusApiException(
+        400,
+        'Display name must be 100 characters or fewer.',
+      );
+    }
+    final idx = _employees.indexWhere((e) => e.id == emp.id);
+    final updated = StaffAccountModel(
+      id: emp.id,
+      username: emp.username,
+      displayName: trimmed,
+      role: emp.role,
+      shopName: emp.shopName,
+      active: emp.active,
+      retailShopId: emp.retailShopId,
+      customerId: emp.customerId,
+    );
+    if (idx >= 0) {
+      _employees[idx] = updated;
+    }
+    _session = SessionState(
+      csrfToken: _session.csrfToken,
+      username: _session.username,
+      displayName: trimmed,
+      role: _session.role,
+      customerId: _session.customerId,
+      customerCode: _session.customerCode,
+    );
+    return _toStaffProfile(updated);
+  }
+
+  @override
+  Future<void> changeStaffPassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final emp = _requireAuthenticatedStaff();
+    if (currentPassword.isEmpty) {
+      throw const NexusApiException(400, 'Current password is required.');
+    }
+    if (newPassword.trim().isEmpty ||
+        newPassword.length < 12 ||
+        newPassword.length > 128) {
+      throw const NexusApiException(
+        400,
+        'New password must be between 12 and 128 characters and cannot be blank.',
+      );
+    }
+    final usernameKey = emp.username.toLowerCase();
+    final expected = _staffPasswords[usernameKey] ?? 'Nexus-Demo-2026!';
+    if (currentPassword != expected) {
+      throw const NexusApiException(400, 'Current password is incorrect.');
+    }
+    if (newPassword == currentPassword) {
+      throw const NexusApiException(
+        400,
+        'New password must be different from your current password.',
+      );
+    }
+    _staffPasswords[usernameKey] = newPassword;
+    // Mirror server-side SecurityStamp rotation wiping all FCM tokens for this actor.
+    final actorKey = _notificationActorKey();
+    _pushTokens.removeWhere((_, entry) => entry.actorKey == actorKey);
   }
 
   // --- Public ---
@@ -1057,55 +1203,55 @@ class MockNexusRepository implements NexusRepository {
   @override
   Future<List<CityModel>> listPublicCities() async => List.of(_cities);
 
-  @override
-  Future<List<PublicEquipmentModel>> listPublicEquipment() async => _equipment
-      .where((e) => e.active)
-      .map(
-        (e) => PublicEquipmentModel(
-          id: e.id,
-          name: e.name,
-          description: e.description,
-          replacementPrice: e.replacementPrice,
-        ),
-      )
-      .toList();
-
-  @override
-  Future<PublicTrackResult> trackOrder(String code) async {
-    final q = code.trim().toUpperCase();
-    final match = _orders.where((o) => o.code.toUpperCase() == q);
-    if (match.isNotEmpty) {
-      final o = match.first;
-      return PublicTrackResult(
-        type: 'order',
-        id: o.code,
-        orderId: o.code,
-        serviceType: o.type,
-        status: o.status,
-        cityCode: o.cityCode,
-        accountId: o.accountId,
-      );
+  int _committedQuantityForProduct(int productId, {int? excludeRequestId}) {
+    var committed = 0;
+    for (final w in _workflowOrders) {
+      if (w.status == 'Connected' ||
+          w.status == 'Cancelled' ||
+          w.status == 'NotFeasible') {
+        continue;
+      }
+      if (excludeRequestId != null && w.order.requestId == excludeRequestId) {
+        continue;
+      }
+      final approvedSurvey = w.surveyReports
+          .where((r) => r.decision == 'Approved')
+          .lastOrNull;
+      final effectiveId = approvedSurvey != null
+          ? approvedSurvey.recommendedProductId
+          : w.requestedProductId;
+      if (effectiveId == productId) {
+        committed += w.connectionCount < 1 ? 1 : w.connectionCount;
+      }
     }
-    throw const NexusApiException(404, 'Order not found.');
+    for (final r in _requests) {
+      if (excludeRequestId != null && r.id == excludeRequestId) continue;
+      if (r.requestedProductId == productId) {
+        committed += r.connectionCount < 1 ? 1 : r.connectionCount;
+      }
+    }
+    return committed;
   }
 
   @override
-  Future<PublicTrackResult> trackAccount(String accountId) async {
-    final q = accountId.trim().toUpperCase();
-    final match = _connections.where((c) => c.accountId.toUpperCase() == q);
-    if (match.isNotEmpty) {
-      final c = match.first;
-      return PublicTrackResult(
-        type: 'account',
-        id: c.accountId,
-        orderId: c.orderCode,
-        serviceType: c.type,
-        status: c.status,
-        cityCode: c.cityCode,
-        accountId: c.accountId,
-      );
-    }
-    throw const NexusApiException(404, 'Account not found.');
+  Future<List<PublicEquipmentModel>> listPublicEquipment() async {
+    final items = _equipment
+        .where((e) => e.active)
+        .map(
+          (e) => PublicEquipmentModel(
+            id: e.id,
+            name: e.name,
+            description: e.description,
+            replacementPrice: e.replacementPrice,
+            inStock: (e.quantityInStock - _committedQuantityForProduct(e.id)) > 0,
+          ),
+        )
+        .toList();
+    items.sort((a, b) {
+      if (a.inStock != b.inStock) return a.inStock ? -1 : 1;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return items;
   }
 
   // --- Catalog ---
@@ -1157,7 +1303,30 @@ class MockNexusRepository implements NexusRepository {
   // --- Customer Portal ---
 
   @override
-  Future<CustomerProfileModel> getCustomerProfile() async => _customerProfile;
+  Future<CustomerProfileModel> getCustomerProfile() async {
+    final activeId = _session.customerId;
+    if (activeId != null && activeId != _customerProfile.id) {
+      final matched = _customers.where((c) => c.id == activeId).firstOrNull;
+      if (matched != null) {
+        return CustomerProfileModel(
+          id: matched.id,
+          code: matched.code,
+          name: matched.name,
+          phone: matched.phone,
+          address: matched.address,
+          cityCode: matched.cityCode,
+          taxId: matched.taxId,
+          email: matched.email.isEmpty ? null : matched.email,
+          contactPerson: matched.contactPerson,
+          customerType: matched.customerType,
+          status: matched.status,
+          username: matched.portalUsername ?? _session.username ?? '',
+          active: true,
+        );
+      }
+    }
+    return _customerProfile;
+  }
 
   @override
   Future<CustomerProfileModel> updateCustomerProfile({
@@ -1180,14 +1349,20 @@ class MockNexusRepository implements NexusRepository {
       return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
     }
 
-    final cleanType = normalizeOptional(customerType) ??
-        _customerProfile.customerType ??
-        'Individual';
+    // CustomerType is read-only on self-service profile updates; preserve existing classification.
+    final rawExistingType = normalizeOptional(_customerProfile.customerType);
+    final cleanType = rawExistingType == null
+        ? 'Individual'
+        : (_canonicalCustomerTypes[rawExistingType.toLowerCase()] ??
+            rawExistingType);
+    _ensureIndividualPhoneUnique(
+      cleanPhone,
+      cleanType,
+      excludeCustomerId: _customerProfile.id,
+    );
     final cleanEmail = normalizeOptional(email);
-    final cleanContact =
-        cleanType == 'Individual' ? null : normalizeOptional(contactPerson);
-    final cleanTaxId =
-        cleanType == 'Individual' ? null : normalizeOptional(taxId);
+    final cleanContact = normalizeOptional(contactPerson);
+    final cleanTaxId = normalizeOptional(taxId);
 
     _customerProfile = CustomerProfileModel(
       id: _customerProfile.id,
@@ -1234,48 +1409,74 @@ class MockNexusRepository implements NexusRepository {
   }
 
   @override
-  Future<List<ServiceRequestModel>> listCustomerRequests() async =>
-      _requests.where((r) => r.customerId == _customerProfile.id).toList();
-
-  @override
-  Future<ServiceRequestModel> createCustomerRequest({
-    required int planId,
-    required bool hasNexusLandline,
-    int connectionCount = 1,
-    String? address,
-    String? cityCode,
-    int? requestedProductId,
+  Future<void> changeCustomerPassword({
+    required String currentPassword,
+    required String newPassword,
   }) async {
-    final plan = _plans.firstWhere(
-      (p) => p.id == planId,
-      orElse: () => throw const NexusApiException(400, 'Select an active plan.'),
+    if (!_session.isAuthenticated) {
+      throw const NexusApiException(
+        401,
+        'Authenticated customer session required.',
+      );
+    }
+    if (_session.nexusRole != NexusRole.customer) {
+      throw const NexusApiException(
+        403,
+        'Only Customer accounts can change their portal password here.',
+      );
+    }
+    final usernameKey = (_session.username ?? '').trim().toLowerCase();
+    final custIdx = _customers.indexWhere(
+      (c) =>
+          (_session.customerId != null && c.id == _session.customerId) ||
+          (usernameKey.isNotEmpty &&
+              c.portalUsername?.trim().toLowerCase() == usernameKey),
     );
-    final prod = requestedProductId == null
-        ? null
-        : _equipment.where((e) => e.id == requestedProductId).firstOrNull;
-    final req = ServiceRequestModel(
-      id: 200 + _requests.length + 1,
-      customerId: _customerProfile.id,
-      customerName: _customerProfile.name,
-      customerPhone: _customerProfile.phone,
-      planId: plan.id,
-      planName: plan.name,
-      type: plan.type,
-      cityCode: cityCode?.trim().isNotEmpty == true
-          ? cityCode!.trim()
-          : _customerProfile.cityCode,
-      address: address?.trim().isNotEmpty == true
-          ? address!.trim()
-          : _customerProfile.address,
-      hasNexusLandline: plan.type == ServiceType.dialUp && hasNexusLandline,
-      price: plan.price,
-      connectionCount: connectionCount,
-      createdAt: formatUtcLabel(DateTime.now().toUtc().toIso8601String()),
-      requestedProductId: prod?.id,
-      requestedProductName: prod?.name,
-    );
-    _requests.insert(0, req);
-    return req;
+    if (custIdx >= 0 && _customers[custIdx].status.toUpperCase() == 'SUSPENDED') {
+      throw const NexusApiException(403, 'Customer account is suspended.');
+    }
+    if (newPassword.trim().isEmpty) {
+      throw const NexusApiException(400, 'New password cannot be blank.');
+    }
+    if (newPassword.length < 12 || newPassword.length > 128) {
+      throw const NexusApiException(
+        400,
+        'New password must be 12 to 128 characters.',
+      );
+    }
+    final expectedPassword = _portalPasswords[usernameKey] ?? 'Nexus-Demo-2026!';
+    if (currentPassword != expectedPassword) {
+      throw const NexusApiException(400, 'Current password is incorrect.');
+    }
+    if (newPassword == currentPassword) {
+      throw const NexusApiException(
+        400,
+        'New password must be different from your current password.',
+      );
+    }
+
+    _portalPasswords[usernameKey] = newPassword;
+    if (custIdx >= 0) {
+      final prev = _customers[custIdx];
+      _customers[custIdx] = CustomerModel(
+        id: prev.id,
+        code: prev.code,
+        name: prev.name,
+        phone: prev.phone,
+        address: prev.address,
+        cityCode: prev.cityCode,
+        email: prev.email,
+        customerType: prev.customerType,
+        status: prev.status,
+        taxId: prev.taxId,
+        contactPerson: prev.contactPerson,
+        portalUsername: prev.portalUsername,
+        portalPasswordChangedByUser: true,
+      );
+    }
+    // Mirror server-side SecurityStamp rotation wiping all FCM tokens for this actor.
+    final actorKey = _notificationActorKey();
+    _pushTokens.removeWhere((_, entry) => entry.actorKey == actorKey);
   }
 
   @override
@@ -1297,13 +1498,41 @@ class MockNexusRepository implements NexusRepository {
     required int rating,
     required String comment,
   }) async {
+    if ((_feedbackByOrder[code] ?? const []).isNotEmpty) {
+      throw const NexusApiException(
+        409,
+        'Feedback has already been submitted for this order.',
+      );
+    }
+    final cleanComment = comment.trim();
     final item = OrderFeedbackItem(
       id: DateTime.now().millisecondsSinceEpoch,
       rating: rating,
-      comment: comment.trim(),
+      comment: cleanComment,
       createdAt: formatUtcLabel(DateTime.now().toUtc().toIso8601String()),
     );
-    _feedbackByOrder.putIfAbsent(code, () => []).add(item);
+    _feedbackByOrder[code] = [...(_feedbackByOrder[code] ?? const []), item];
+    final orderIdx = _orders.indexWhere((o) => o.code == code);
+    if (orderIdx >= 0) {
+      _orders[orderIdx] = _copyOrder(
+        _orders[orderIdx],
+        hasFeedback: true,
+        feedbackRating: rating,
+        feedbackComment: cleanComment,
+      );
+    }
+    final wfIdx = _workflowOrders.indexWhere((w) => w.code == code);
+    if (wfIdx >= 0) {
+      _workflowOrders[wfIdx] = _copyWorkflow(
+        _workflowOrders[wfIdx],
+        order: _copyOrder(
+          _workflowOrders[wfIdx].order,
+          hasFeedback: true,
+          feedbackRating: rating,
+          feedbackComment: cleanComment,
+        ),
+      );
+    }
     return item;
   }
 
@@ -1317,21 +1546,102 @@ class MockNexusRepository implements NexusRepository {
       .where((b) => b.customerCode == _customerProfile.code)
       .toList();
 
-  @override
+  // Offline billing fixture only. The live repository has no direct payment API.
   Future<BillingAccountModel> payCustomerInvoice(
     String accountId, {
     int? invoiceId,
     double? amount,
     String? note,
+    String? reference,
     String? operationId,
   }) =>
       _applyPayment(
         accountId,
         amount: amount,
+        invoiceId: invoiceId,
         channel: 'CustomerPortal',
         actor: _session.username ?? 'customer.demo',
         note: note ?? 'Online portal payment',
+        method: 'PayPal',
+        reference: (reference != null && reference.trim().isNotEmpty)
+            ? reference.trim()
+            : 'PP-${(operationId ?? generateOperationId('CUSTPAY')).substring(0, 8)}',
       );
+
+  @override
+  Future<PayPalOrderModel> createPayPalOrder(
+    String accountId, {
+    int? invoiceId,
+    int? returnPort,
+  }) async {
+    final idx = _billing.indexWhere((b) => b.accountId == accountId);
+    if (idx < 0) {
+      throw const NexusApiException(404, 'Billing account not found.');
+    }
+    final b = _billing[idx];
+    if (b.latestInvoiceId == null || b.invoiceStatus == 'NotBilled') {
+      throw const NexusApiException(
+        409,
+        'No active invoice is available for payment.',
+      );
+    }
+    if (invoiceId != null && b.latestInvoiceId != invoiceId) {
+      throw const NexusApiException(
+        409,
+        'Only the current active invoice can be paid.',
+      );
+    }
+    if (b.invoiceStatus == 'Paid' || b.currentDue <= 0) {
+      throw const NexusApiException(409, 'This invoice is already paid.');
+    }
+    final ppId = 'MOCKPP${++_nextId}ORDER';
+    return PayPalOrderModel(
+      payPalOrderId: ppId,
+      approveUrl: 'https://www.sandbox.paypal.com/checkoutnow?token=$ppId',
+      accountId: b.accountId,
+      invoiceId: b.latestInvoiceId!,
+      invoiceNumber: b.latestInvoiceNumber ?? 'INV-CURRENT',
+      amount: b.currentDue,
+      currency: 'USD',
+    );
+  }
+
+  @override
+  Future<PayPalCaptureModel> capturePayPalOrder(
+    String accountId, {
+    required String payPalOrderId,
+    int? invoiceId,
+  }) async {
+    final cleanId = payPalOrderId.trim();
+    if (!RegExp(r'^[A-Za-z0-9-]{9,57}$').hasMatch(cleanId)) {
+      throw const NexusApiException(400, 'Invalid PayPal order ID format.');
+    }
+    final idx = _billing.indexWhere((b) => b.accountId == accountId);
+    if (idx < 0) {
+      throw const NexusApiException(404, 'Billing account not found.');
+    }
+    final before = _billing[idx];
+    final due = before.currentDue;
+    final captureId = 'CAP-$cleanId';
+    final updated = await _applyPayment(
+      accountId,
+      amount: due,
+      invoiceId: invoiceId,
+      channel: 'CustomerPortal',
+      actor: _session.username ?? 'customer.demo',
+      note: 'PayPal Sandbox (buyer.sandbox@example.com) · order $cleanId',
+      method: 'PayPal',
+      reference: captureId,
+    );
+    return PayPalCaptureModel(
+      payPalOrderId: cleanId,
+      captureId: captureId,
+      payerEmail: 'buyer.sandbox@example.com',
+      amountPaid: due,
+      currency: 'USD',
+      billing: updated,
+    );
+  }
 
   @override
   Future<List<DepositLedgerModel>> listCustomerDeposits() async => _deposits
@@ -1625,7 +1935,19 @@ class MockNexusRepository implements NexusRepository {
       docId = _nextDocId++;
       _documents[docId] = attachmentBytes;
     }
-    final int? prodId = recommendedProductId;
+    final int? prodId;
+    if (w.requestedProductId != null) {
+      if (recommendedProductId != null &&
+          recommendedProductId != w.requestedProductId) {
+        throw const NexusApiException(
+          400,
+          'Equipment is locked to the router selected when the service order was created.',
+        );
+      }
+      prodId = w.requestedProductId;
+    } else {
+      prodId = recommendedProductId;
+    }
     final prodName = prodId == null
         ? null
         : _equipment.where((e) => e.id == prodId).firstOrNull?.name;
@@ -2104,10 +2426,32 @@ class MockNexusRepository implements NexusRepository {
     final approvedSurvey = w.surveyReports
         .where((r) => r.decision == 'Approved')
         .lastOrNull;
-    final prodId = assignedProductId ??
-        (approvedSurvey != null
-            ? approvedSurvey.recommendedProductId
-            : w.requestedProductId);
+    final int? prodId;
+    if (w.requestedProductId != null) {
+      if (assignedProductId != null &&
+          assignedProductId != w.requestedProductId) {
+        throw const NexusApiException(
+          400,
+          'Installed equipment must match the router locked on the service order.',
+        );
+      }
+      prodId = w.requestedProductId;
+    } else {
+      prodId = assignedProductId ?? approvedSurvey?.recommendedProductId;
+    }
+    final orderQty = w.connectionCount < 1 ? 1 : w.connectionCount;
+    final int resolvedQty;
+    if (w.requestedProductId != null) {
+      if (equipmentQuantity != null && equipmentQuantity != orderQty) {
+        throw NexusApiException(
+          400,
+          'Installed equipment quantity must match the order\'s $orderQty connection line(s).',
+        );
+      }
+      resolvedQty = orderQty;
+    } else {
+      resolvedQty = equipmentQuantity ?? orderQty;
+    }
     final prodName = prodId == null
         ? null
         : _equipment.where((e) => e.id == prodId).firstOrNull?.name;
@@ -2117,7 +2461,7 @@ class MockNexusRepository implements NexusRepository {
       assignedProductId: prodId,
       assignedProductName: prodName,
       serialNumber: serialNumber?.trim(),
-      equipmentQuantity: equipmentQuantity ?? w.connectionCount,
+      equipmentQuantity: resolvedQty,
       portOrLineCode: portOrLineCode?.trim(),
       signalTestPassed: signalTestPassed,
       measuredSpeedKbps: measuredSpeedKbps,
@@ -2280,6 +2624,45 @@ class MockNexusRepository implements NexusRepository {
 
   // --- Technical Connections Lifecycle ---
 
+  DateTime? _parseSearchDateUtc(String value, String paramName) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return null;
+    final dateOnlyMatch = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(trimmed);
+    if (dateOnlyMatch != null) {
+      return DateTime.utc(
+        int.parse(dateOnlyMatch.group(1)!),
+        int.parse(dateOnlyMatch.group(2)!),
+        int.parse(dateOnlyMatch.group(3)!),
+      );
+    }
+    var parsed = DateTime.tryParse(trimmed);
+    if (parsed == null && trimmed.endsWith(' UTC')) {
+      final body =
+          trimmed.substring(0, trimmed.length - 4).replaceFirst(' ', 'T');
+      final normalized = body.length == 16 ? '$body:00Z' : '${body}Z';
+      parsed = DateTime.tryParse(normalized);
+    }
+    if (parsed == null) {
+      throw NexusApiException(400, 'Invalid $paramName format.');
+    }
+    final utc = parsed.toUtc();
+    return DateTime.utc(utc.year, utc.month, utc.day);
+  }
+
+  DateTime? _parseTimestampUtc(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed == '—') return null;
+    var parsed = DateTime.tryParse(trimmed);
+    if (parsed == null && trimmed.endsWith(' UTC')) {
+      final body =
+          trimmed.substring(0, trimmed.length - 4).replaceFirst(' ', 'T');
+      final normalized = body.length == 16 ? '$body:00Z' : '${body}Z';
+      parsed = DateTime.tryParse(normalized);
+    }
+    return parsed?.toUtc();
+  }
+
   @override
   Future<List<ConnectionModel>> listConnections({
     String? query,
@@ -2287,7 +2670,19 @@ class MockNexusRepository implements NexusRepository {
     String? serviceType,
     String? cityCode,
     bool overdueOnly = false,
+    String? fromDate,
+    String? toDate,
   }) async {
+    final fromUtc = (fromDate != null && fromDate.trim().isNotEmpty)
+        ? _parseSearchDateUtc(fromDate, 'fromDate')
+        : null;
+    final toStartUtc = (toDate != null && toDate.trim().isNotEmpty)
+        ? _parseSearchDateUtc(toDate, 'toDate')
+        : null;
+    if (fromUtc != null && toStartUtc != null && fromUtc.isAfter(toStartUtc)) {
+      throw const NexusApiException(400, 'From date cannot be after to date.');
+    }
+    final toExclusiveUtc = toStartUtc?.add(const Duration(days: 1));
     final rawQ = query?.trim().toLowerCase() ?? '';
     final q = rawQ.length > 120 ? rawQ.substring(0, 120) : rawQ;
     final numericId = int.tryParse(q);
@@ -2322,12 +2717,160 @@ class MockNexusRepository implements NexusRepository {
           cityCode.toUpperCase() == 'ALL' ||
           c.cityCode == cityCode;
       final matchesOverdue = !overdueOnly || c.isOverdue;
+      var matchesDates = true;
+      if (fromUtc != null || toExclusiveUtc != null) {
+        final activated = _parseTimestampUtc(c.activatedAt);
+        if (activated == null) {
+          matchesDates = false;
+        } else {
+          if (fromUtc != null && activated.isBefore(fromUtc)) {
+            matchesDates = false;
+          }
+          if (toExclusiveUtc != null && !activated.isBefore(toExclusiveUtc)) {
+            matchesDates = false;
+          }
+        }
+      }
       return matchesQ &&
           matchesStatus &&
           matchesType &&
           matchesCity &&
-          matchesOverdue;
+          matchesOverdue &&
+          matchesDates;
     }).toList();
+  }
+
+  void _requireTechLeadForDirectLifecycle() {
+    if (!_session.isAuthenticated) {
+      throw const NexusApiException(401, 'Authenticated session required.');
+    }
+    if (_session.nexusRole != NexusRole.techLead) {
+      throw const NexusApiException(
+        403,
+        'Only Tech-Lead can directly suspend, reactivate, or terminate connections.',
+      );
+    }
+  }
+
+  void _ensureConnectionAllowsLifecycleAction(
+    ConnectionModel c,
+    String action,
+  ) {
+    switch (action) {
+      case 'Suspend':
+        if (c.status == 'TemporarilyInactive') {
+          throw const NexusApiException(409, 'Connection is already suspended.');
+        }
+        if (c.status == 'PermanentlyInactive') {
+          throw const NexusApiException(
+            409,
+            'Terminated connection cannot be suspended.',
+          );
+        }
+        if (c.status != 'Active') {
+          throw const NexusApiException(
+            409,
+            'Only active connections can be suspended.',
+          );
+        }
+      case 'Reactivate':
+        if (c.status == 'Active') {
+          throw const NexusApiException(409, 'Connection is already active.');
+        }
+        if (c.status == 'PermanentlyInactive') {
+          throw const NexusApiException(
+            409,
+            'Terminated connection cannot be reactivated.',
+          );
+        }
+        if (c.status != 'TemporarilyInactive') {
+          throw const NexusApiException(
+            409,
+            'Only suspended connections can be reactivated.',
+          );
+        }
+      case 'Terminate':
+        if (c.status == 'PermanentlyInactive') {
+          throw const NexusApiException(
+            409,
+            'Connection is already terminated.',
+          );
+        }
+    }
+  }
+
+  void _syncLifecycleRequestsConnectionStatus(ConnectionModel conn) {
+    for (var i = 0; i < _lifecycleRequests.length; i++) {
+      final r = _lifecycleRequests[i];
+      if ((conn.id != null && r.connectionId == conn.id) ||
+          r.accountId == conn.accountId) {
+        _lifecycleRequests[i] = ConnectionLifecycleRequestModel(
+          id: r.id,
+          connectionId: r.connectionId,
+          accountId: r.accountId,
+          customerName: r.customerName,
+          customerPhone: r.customerPhone,
+          serviceType: r.serviceType,
+          planName: r.planName,
+          currentConnectionStatus: conn.status,
+          action: r.action,
+          reason: r.reason,
+          status: r.status,
+          requestedAt: r.requestedAt,
+          requestedById: r.requestedById,
+          requestedByName: r.requestedByName,
+          requestedByRole: r.requestedByRole,
+          reviewedById: r.reviewedById,
+          reviewedByName: r.reviewedByName,
+          reviewedAt: r.reviewedAt,
+          reviewNote: r.reviewNote,
+        );
+      }
+    }
+  }
+
+  void _resolvePendingLifecycleRequestOnDirectAction(
+    ConnectionModel conn,
+    String directAction,
+  ) {
+    final nowLabel = formatUtcLabel(DateTime.now().toUtc().toIso8601String());
+    final reviewer = _employees
+        .where(
+          (e) =>
+              e.username.toLowerCase() ==
+              (_session.username ?? '').trim().toLowerCase(),
+        )
+        .firstOrNull;
+    for (var i = 0; i < _lifecycleRequests.length; i++) {
+      final r = _lifecycleRequests[i];
+      final matchesConn = (conn.id != null && r.connectionId == conn.id) ||
+          r.accountId == conn.accountId;
+      if (!matchesConn || r.status != 'Pending') continue;
+      final sameAction = r.action.toLowerCase() == directAction.toLowerCase();
+      _lifecycleRequests[i] = ConnectionLifecycleRequestModel(
+        id: r.id,
+        connectionId: r.connectionId,
+        accountId: r.accountId,
+        customerName: r.customerName,
+        customerPhone: r.customerPhone,
+        serviceType: r.serviceType,
+        planName: r.planName,
+        currentConnectionStatus: conn.status,
+        action: r.action,
+        reason: r.reason,
+        status: sameAction ? 'Approved' : 'Rejected',
+        requestedAt: r.requestedAt,
+        requestedById: r.requestedById,
+        requestedByName: r.requestedByName,
+        requestedByRole: r.requestedByRole,
+        reviewedById: reviewer?.id,
+        reviewedByName: reviewer?.displayName ?? _session.displayName ?? 'TechLead',
+        reviewedAt: nowLabel,
+        reviewNote: sameAction
+            ? 'Completed directly by Tech Lead.'
+            : 'Superseded by direct $directAction action.',
+      );
+    }
   }
 
   @override
@@ -2335,9 +2878,14 @@ class MockNexusRepository implements NexusRepository {
     String accountId, {
     required String reason,
   }) async {
+    _requireTechLeadForDirectLifecycle();
+    if (reason.trim().isEmpty) {
+      throw const NexusApiException(400, 'Enter a valid suspension reason.');
+    }
     final idx = _connections.indexWhere((c) => c.accountId == accountId);
     if (idx < 0) throw const NexusApiException(404, 'Connection not found.');
     final c = _connections[idx];
+    _ensureConnectionAllowsLifecycleAction(c, 'Suspend');
     final updated = ConnectionModel(
       id: c.id,
       accountId: c.accountId,
@@ -2360,14 +2908,18 @@ class MockNexusRepository implements NexusRepository {
     );
     _connections[idx] = updated;
     _syncDepositConnectionStatus(updated);
+    _resolvePendingLifecycleRequestOnDirectAction(updated, 'Suspend');
+    _syncLifecycleRequestsConnectionStatus(updated);
     return updated;
   }
 
   @override
   Future<ConnectionModel> reactivateConnection(String accountId) async {
+    _requireTechLeadForDirectLifecycle();
     final idx = _connections.indexWhere((c) => c.accountId == accountId);
     if (idx < 0) throw const NexusApiException(404, 'Connection not found.');
     final c = _connections[idx];
+    _ensureConnectionAllowsLifecycleAction(c, 'Reactivate');
     final updated = ConnectionModel(
       id: c.id,
       accountId: c.accountId,
@@ -2388,6 +2940,8 @@ class MockNexusRepository implements NexusRepository {
     );
     _connections[idx] = updated;
     _syncDepositConnectionStatus(updated);
+    _resolvePendingLifecycleRequestOnDirectAction(updated, 'Reactivate');
+    _syncLifecycleRequestsConnectionStatus(updated);
     return updated;
   }
 
@@ -2396,9 +2950,11 @@ class MockNexusRepository implements NexusRepository {
     String accountId, {
     String? note,
   }) async {
+    _requireTechLeadForDirectLifecycle();
     final idx = _connections.indexWhere((c) => c.accountId == accountId);
     if (idx < 0) throw const NexusApiException(404, 'Connection not found.');
     final c = _connections[idx];
+    _ensureConnectionAllowsLifecycleAction(c, 'Terminate');
     final updated = ConnectionModel(
       id: c.id,
       accountId: c.accountId,
@@ -2420,7 +2976,321 @@ class MockNexusRepository implements NexusRepository {
     );
     _connections[idx] = updated;
     _syncDepositConnectionStatus(updated);
+    _resolvePendingLifecycleRequestOnDirectAction(updated, 'Terminate');
+    _syncLifecycleRequestsConnectionStatus(updated);
     return updated;
+  }
+
+  // --- Connection Lifecycle Change Requests ---
+
+  @override
+  Future<List<ConnectionLifecycleRequestModel>> listLifecycleRequests({
+    String? status,
+    String? action,
+    int? connectionId,
+  }) async {
+    final normStatus = status?.trim().toLowerCase();
+    final normAction = action?.trim().toLowerCase();
+    return _lifecycleRequests.where((r) {
+      final matchesStatus = normStatus == null ||
+          normStatus.isEmpty ||
+          normStatus == 'all' ||
+          r.status.toLowerCase() == normStatus;
+      final matchesAction = normAction == null ||
+          normAction.isEmpty ||
+          normAction == 'all' ||
+          r.action.toLowerCase() == normAction;
+      final matchesConn =
+          connectionId == null || r.connectionId == connectionId;
+      return matchesStatus && matchesAction && matchesConn;
+    }).toList();
+  }
+
+  @override
+  Future<ConnectionLifecycleRequestModel> submitLifecycleRequest({
+    required int connectionId,
+    required String action,
+    String? reason,
+  }) async {
+    if (!_session.isAuthenticated) {
+      throw const NexusApiException(401, 'Authenticated session required.');
+    }
+    if (_session.nexusRole != NexusRole.retail &&
+        _session.nexusRole != NexusRole.technical &&
+        _session.nexusRole != NexusRole.admin) {
+      throw const NexusApiException(
+        403,
+        'Only Retail, Technical, or Admin staff can submit lifecycle change requests.',
+      );
+    }
+    final canonicalAction = switch (action.trim().toUpperCase()) {
+      'SUSPEND' => 'Suspend',
+      'REACTIVATE' => 'Reactivate',
+      'TERMINATE' => 'Terminate',
+      _ => throw const NexusApiException(
+          400,
+          'Action must be Suspend, Reactivate, or Terminate.',
+        ),
+    };
+    final trimmedReason = reason?.trim();
+    if (canonicalAction == 'Suspend' &&
+        (trimmedReason == null || trimmedReason.isEmpty)) {
+      throw const NexusApiException(400, 'Enter a valid suspension reason.');
+    }
+    if (trimmedReason != null && trimmedReason.length > 500) {
+      throw const NexusApiException(
+        400,
+        'Reason must not exceed 500 characters.',
+      );
+    }
+    final conn =
+        _connections.where((c) => c.id == connectionId).firstOrNull;
+    if (conn == null) {
+      throw const NexusApiException(404, 'Connection does not exist.');
+    }
+    _ensureConnectionAllowsLifecycleAction(conn, canonicalAction);
+    final hasPending = _lifecycleRequests.any(
+      (r) => r.connectionId == connectionId && r.status == 'Pending',
+    );
+    if (hasPending) {
+      throw const NexusApiException(
+        409,
+        'A pending lifecycle request already exists for this connection.',
+      );
+    }
+    final actor = _employees
+        .where(
+          (e) =>
+              e.username.toLowerCase() ==
+              (_session.username ?? '').trim().toLowerCase(),
+        )
+        .firstOrNull;
+    final req = ConnectionLifecycleRequestModel(
+      id: ++_nextId,
+      connectionId: connectionId,
+      accountId: conn.accountId,
+      customerName: conn.customerName,
+      customerPhone: conn.customerPhone,
+      serviceType: conn.type.code,
+      planName: conn.planName,
+      currentConnectionStatus: conn.status,
+      action: canonicalAction,
+      reason: (trimmedReason == null || trimmedReason.isEmpty)
+          ? null
+          : trimmedReason,
+      status: 'Pending',
+      requestedAt: formatUtcLabel(DateTime.now().toUtc().toIso8601String()),
+      requestedById: actor?.id,
+      requestedByName: actor?.displayName ?? _session.displayName ?? 'Staff',
+      requestedByRole: actor?.role ?? _session.role,
+    );
+    _lifecycleRequests.insert(0, req);
+    return req;
+  }
+
+  @override
+  Future<ConnectionLifecycleRequestModel> approveLifecycleRequest(
+    int id, {
+    String? note,
+  }) async {
+    if (!_session.isAuthenticated) {
+      throw const NexusApiException(401, 'Authenticated session required.');
+    }
+    if (_session.nexusRole != NexusRole.techLead &&
+        _session.nexusRole != NexusRole.admin) {
+      throw const NexusApiException(
+        403,
+        'Only Tech-Lead or Admin can approve lifecycle requests.',
+      );
+    }
+    final reqIdx = _lifecycleRequests.indexWhere((r) => r.id == id);
+    if (reqIdx < 0) {
+      throw const NexusApiException(404, 'Lifecycle request not found.');
+    }
+    final req = _lifecycleRequests[reqIdx];
+    if (req.status != 'Pending') {
+      throw const NexusApiException(409, 'Request has already been reviewed.');
+    }
+    final connIdx = _connections.indexWhere(
+      (c) => c.id == req.connectionId || c.accountId == req.accountId,
+    );
+    if (connIdx < 0) {
+      throw const NexusApiException(
+        404,
+        'Associated connection order not found.',
+      );
+    }
+    final c = _connections[connIdx];
+    _ensureConnectionAllowsLifecycleAction(c, req.action);
+    final reviewNote = note?.trim();
+    if (reviewNote != null && reviewNote.length > 500) {
+      throw const NexusApiException(
+        400,
+        'Review note must not exceed 500 characters.',
+      );
+    }
+    final nowLabel = formatUtcLabel(DateTime.now().toUtc().toIso8601String());
+    final ConnectionModel updatedConn;
+    switch (req.action) {
+      case 'Suspend':
+        updatedConn = ConnectionModel(
+          id: c.id,
+          accountId: c.accountId,
+          orderCode: c.orderCode,
+          customerName: c.customerName,
+          customerPhone: c.customerPhone,
+          cityCode: c.cityCode,
+          planName: c.planName,
+          type: c.type,
+          status: 'TemporarilyInactive',
+          activatedAt: c.activatedAt,
+          equipmentName: c.equipmentName,
+          connectionCount: c.connectionCount,
+          depositHeld: c.depositHeld,
+          refundStatus: c.refundStatus,
+          suspendReason: (req.reason == null || req.reason!.trim().isEmpty)
+              ? 'Suspended'
+              : req.reason,
+          suspendedAt: nowLabel,
+          isOverdue: c.isOverdue,
+          overdueAmount: c.overdueAmount,
+        );
+      case 'Reactivate':
+        updatedConn = ConnectionModel(
+          id: c.id,
+          accountId: c.accountId,
+          orderCode: c.orderCode,
+          customerName: c.customerName,
+          customerPhone: c.customerPhone,
+          cityCode: c.cityCode,
+          planName: c.planName,
+          type: c.type,
+          status: 'Active',
+          activatedAt: c.activatedAt,
+          equipmentName: c.equipmentName,
+          connectionCount: c.connectionCount,
+          depositHeld: c.depositHeld,
+          refundStatus: c.refundStatus,
+          isOverdue: c.isOverdue,
+          overdueAmount: c.overdueAmount,
+        );
+      default: // Terminate
+        updatedConn = ConnectionModel(
+          id: c.id,
+          accountId: c.accountId,
+          orderCode: c.orderCode,
+          customerName: c.customerName,
+          customerPhone: c.customerPhone,
+          cityCode: c.cityCode,
+          planName: c.planName,
+          type: c.type,
+          status: 'PermanentlyInactive',
+          activatedAt: c.activatedAt,
+          equipmentName: c.equipmentName,
+          connectionCount: c.connectionCount,
+          depositHeld: c.depositHeld,
+          refundStatus: c.depositHeld > 0 ? 'Pending' : 'None',
+          terminatedAt: nowLabel,
+          isOverdue: c.isOverdue,
+          overdueAmount: c.overdueAmount,
+        );
+    }
+    _connections[connIdx] = updatedConn;
+    _syncDepositConnectionStatus(updatedConn);
+    final reviewer = _employees
+        .where(
+          (e) =>
+              e.username.toLowerCase() ==
+              (_session.username ?? '').trim().toLowerCase(),
+        )
+        .firstOrNull;
+    final updatedReq = ConnectionLifecycleRequestModel(
+      id: req.id,
+      connectionId: req.connectionId,
+      accountId: req.accountId,
+      customerName: req.customerName,
+      customerPhone: req.customerPhone,
+      serviceType: req.serviceType,
+      planName: req.planName,
+      currentConnectionStatus: updatedConn.status,
+      action: req.action,
+      reason: req.reason,
+      status: 'Approved',
+      requestedAt: req.requestedAt,
+      requestedById: req.requestedById,
+      requestedByName: req.requestedByName,
+      requestedByRole: req.requestedByRole,
+      reviewedById: reviewer?.id,
+      reviewedByName: reviewer?.displayName ?? _session.displayName ?? 'Staff',
+      reviewedAt: nowLabel,
+      reviewNote: (reviewNote == null || reviewNote.isEmpty) ? null : reviewNote,
+    );
+    _lifecycleRequests[reqIdx] = updatedReq;
+    _syncLifecycleRequestsConnectionStatus(updatedConn);
+    return updatedReq;
+  }
+
+  @override
+  Future<ConnectionLifecycleRequestModel> rejectLifecycleRequest(
+    int id, {
+    String? note,
+  }) async {
+    if (!_session.isAuthenticated) {
+      throw const NexusApiException(401, 'Authenticated session required.');
+    }
+    if (_session.nexusRole != NexusRole.techLead &&
+        _session.nexusRole != NexusRole.admin) {
+      throw const NexusApiException(
+        403,
+        'Only Tech-Lead or Admin can reject lifecycle requests.',
+      );
+    }
+    final reqIdx = _lifecycleRequests.indexWhere((r) => r.id == id);
+    if (reqIdx < 0) {
+      throw const NexusApiException(404, 'Lifecycle request not found.');
+    }
+    final req = _lifecycleRequests[reqIdx];
+    if (req.status != 'Pending') {
+      throw const NexusApiException(409, 'Request has already been reviewed.');
+    }
+    final reviewNote = note?.trim();
+    if (reviewNote != null && reviewNote.length > 500) {
+      throw const NexusApiException(
+        400,
+        'Review note must not exceed 500 characters.',
+      );
+    }
+    final nowLabel = formatUtcLabel(DateTime.now().toUtc().toIso8601String());
+    final reviewer = _employees
+        .where(
+          (e) =>
+              e.username.toLowerCase() ==
+              (_session.username ?? '').trim().toLowerCase(),
+        )
+        .firstOrNull;
+    final updatedReq = ConnectionLifecycleRequestModel(
+      id: req.id,
+      connectionId: req.connectionId,
+      accountId: req.accountId,
+      customerName: req.customerName,
+      customerPhone: req.customerPhone,
+      serviceType: req.serviceType,
+      planName: req.planName,
+      currentConnectionStatus: req.currentConnectionStatus,
+      action: req.action,
+      reason: req.reason,
+      status: 'Rejected',
+      requestedAt: req.requestedAt,
+      requestedById: req.requestedById,
+      requestedByName: req.requestedByName,
+      requestedByRole: req.requestedByRole,
+      reviewedById: reviewer?.id,
+      reviewedByName: reviewer?.displayName ?? _session.displayName ?? 'Staff',
+      reviewedAt: nowLabel,
+      reviewNote: (reviewNote == null || reviewNote.isEmpty) ? null : reviewNote,
+    );
+    _lifecycleRequests[reqIdx] = updatedReq;
+    return updatedReq;
   }
 
   // --- Retail ---
@@ -2437,6 +3307,39 @@ class MockNexusRepository implements NexusRepository {
         .toList();
   }
 
+  String? _normalizeCustomerType(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final canonical = _canonicalCustomerTypes[raw.trim().toLowerCase()];
+    if (canonical == null) {
+      throw const NexusApiException(
+        400,
+        'Customer type must be Individual, Corporate, Enterprise, or Government.',
+      );
+    }
+    return canonical;
+  }
+
+  void _ensureIndividualPhoneUnique(
+    String phone,
+    String? customerType, {
+    int? excludeCustomerId,
+  }) {
+    if ((customerType ?? '').trim().toLowerCase() != 'individual') return;
+    final cleanPhone = phone.trim();
+    final duplicate = _customers.any(
+      (c) =>
+          (excludeCustomerId == null || c.id != excludeCustomerId) &&
+          c.customerType.trim().toLowerCase() == 'individual' &&
+          c.phone.trim() == cleanPhone,
+    );
+    if (duplicate) {
+      throw NexusApiException(
+        409,
+        "This phone number ('$cleanPhone') is already registered to another Individual customer.",
+      );
+    }
+  }
+
   @override
   Future<CustomerModel> createCustomer({
     required String name,
@@ -2448,23 +3351,67 @@ class MockNexusRepository implements NexusRepository {
     String? contactPerson,
     String? customerType,
     String? status,
+    bool createPortalLogin = false,
   }) async {
-    final id = _customers.length + 1;
-    final created = CustomerModel(
+    final resolvedStatus =
+        (status != null && status.trim().isNotEmpty) ? status.trim() : 'ACTIVE';
+    if (createPortalLogin && resolvedStatus.toUpperCase() == 'SUSPENDED') {
+      throw const NexusApiException(
+        409,
+        'Cannot create an active portal login for a suspended customer.',
+      );
+    }
+    final cleanPhone = phone.trim();
+    final resolvedType = _normalizeCustomerType(customerType) ?? 'Corporate';
+    _ensureIndividualPhoneUnique(cleanPhone, resolvedType);
+    final id = _customers.isEmpty
+        ? 1
+        : _customers.map((c) => c.id).reduce((a, b) => a > b ? a : b) + 1;
+    final code = 'CUS-${id.toString().padLeft(6, '0')}';
+
+    String? portalUsername;
+    String? tempPassword;
+    if (createPortalLogin) {
+      portalUsername = _allocateMockPortalUsername(name, cleanPhone);
+      tempPassword = _generateMockTemporaryPassword();
+      _portalPasswords[portalUsername.toLowerCase()] = tempPassword;
+    }
+
+    final stored = CustomerModel(
       id: id,
-      code: 'CUS-${id.toString().padLeft(6, '0')}',
+      code: code,
       name: name.trim(),
-      phone: phone.trim(),
+      phone: cleanPhone,
       address: address.trim(),
       cityCode: cityCode.trim(),
       email: email?.trim() ?? '',
-      customerType: customerType?.trim() ?? 'Corporate',
-      status: status?.trim() ?? 'ACTIVE',
+      customerType: resolvedType,
+      status: resolvedStatus,
       taxId: taxId?.trim(),
       contactPerson: contactPerson?.trim(),
+      portalUsername: portalUsername,
+      portalPasswordChangedByUser: false,
     );
-    _customers.insert(0, created);
-    return created;
+    _customers.insert(0, stored);
+    if (tempPassword == null) {
+      return stored;
+    }
+    return CustomerModel(
+      id: stored.id,
+      code: stored.code,
+      name: stored.name,
+      phone: stored.phone,
+      address: stored.address,
+      cityCode: stored.cityCode,
+      email: stored.email,
+      customerType: stored.customerType,
+      status: stored.status,
+      taxId: stored.taxId,
+      contactPerson: stored.contactPerson,
+      portalUsername: stored.portalUsername,
+      portalPasswordChangedByUser: stored.portalPasswordChangedByUser,
+      temporaryPassword: tempPassword,
+    );
   }
 
   @override
@@ -2483,21 +3430,279 @@ class MockNexusRepository implements NexusRepository {
     final idx = _customers.indexWhere((c) => c.id == id);
     if (idx < 0) throw const NexusApiException(404, 'Customer not found.');
     final prev = _customers[idx];
+    final cleanPhone = phone.trim();
+    final resolvedType = _normalizeCustomerType(customerType) ??
+        _canonicalCustomerTypes[prev.customerType.trim().toLowerCase()] ??
+        'Corporate';
+    _ensureIndividualPhoneUnique(
+      cleanPhone,
+      resolvedType,
+      excludeCustomerId: prev.id,
+    );
     final updated = CustomerModel(
       id: prev.id,
       code: prev.code,
       name: name.trim(),
-      phone: phone.trim(),
+      phone: cleanPhone,
       address: address.trim(),
       cityCode: cityCode.trim(),
       email: email?.trim() ?? '',
-      customerType: customerType?.trim() ?? prev.customerType,
+      customerType: resolvedType,
       status: status?.trim() ?? prev.status,
       taxId: taxId?.trim(),
       contactPerson: contactPerson?.trim(),
+      portalUsername: prev.portalUsername,
+      portalPasswordChangedByUser: prev.portalPasswordChangedByUser,
     );
     _customers[idx] = updated;
+    if (updated.id == _customerProfile.id) {
+      _customerProfile = CustomerProfileModel(
+        id: updated.id,
+        code: updated.code,
+        name: updated.name,
+        phone: updated.phone,
+        address: updated.address,
+        cityCode: updated.cityCode,
+        taxId: updated.taxId,
+        email: updated.email.isEmpty ? null : updated.email,
+        contactPerson: updated.contactPerson,
+        customerType: updated.customerType,
+        status: updated.status,
+        username: _customerProfile.username,
+        active: _customerProfile.active,
+      );
+    }
     return updated;
+  }
+
+  @override
+  Future<CustomerPortalLoginModel> provisionCustomerPortalLogin(
+    int customerId,
+  ) async {
+    final idx = _customers.indexWhere((c) => c.id == customerId);
+    if (idx < 0) {
+      throw const NexusApiException(404, 'Customer not found.');
+    }
+    final customer = _customers[idx];
+    if (customer.status.toUpperCase() == 'SUSPENDED') {
+      throw const NexusApiException(
+        409,
+        'Cannot create a portal login for a suspended customer.',
+      );
+    }
+    if (customer.portalUsername != null &&
+        customer.portalUsername!.trim().isNotEmpty) {
+      throw const NexusApiException(
+        409,
+        'This customer already has a portal login.',
+      );
+    }
+    final username = _allocateMockPortalUsername(customer.name, customer.phone);
+    final tempPassword = _generateMockTemporaryPassword();
+    _portalPasswords[username.toLowerCase()] = tempPassword;
+    _customers[idx] = CustomerModel(
+      id: customer.id,
+      code: customer.code,
+      name: customer.name,
+      phone: customer.phone,
+      address: customer.address,
+      cityCode: customer.cityCode,
+      email: customer.email,
+      customerType: customer.customerType,
+      status: customer.status,
+      taxId: customer.taxId,
+      contactPerson: customer.contactPerson,
+      portalUsername: username,
+      portalPasswordChangedByUser: false,
+    );
+    return CustomerPortalLoginModel(
+      customerId: customer.id,
+      customerCode: customer.code,
+      username: username,
+      temporaryPassword: tempPassword,
+    );
+  }
+
+  @override
+  Future<CustomerPortalLoginModel> resetCustomerPortalPassword(
+    int customerId,
+  ) async {
+    final idx = _customers.indexWhere((c) => c.id == customerId);
+    if (idx < 0) {
+      throw const NexusApiException(404, 'Customer not found.');
+    }
+    final customer = _customers[idx];
+    if (customer.status.toUpperCase() == 'SUSPENDED') {
+      throw const NexusApiException(
+        409,
+        'Cannot reset portal password for a suspended customer.',
+      );
+    }
+    final username = customer.portalUsername?.trim();
+    if (username == null || username.isEmpty) {
+      throw const NexusApiException(
+        404,
+        'This customer does not have a portal login yet.',
+      );
+    }
+    if (_session.nexusRole == NexusRole.retail &&
+        customer.portalPasswordChangedByUser) {
+      throw const NexusApiException(
+        403,
+        'This customer has already set their own password. Only an Admin can reset it.',
+      );
+    }
+    final tempPassword = _generateMockTemporaryPassword();
+    final lowerUser = username.toLowerCase();
+    _portalPasswords[lowerUser] = tempPassword;
+    _customers[idx] = CustomerModel(
+      id: customer.id,
+      code: customer.code,
+      name: customer.name,
+      phone: customer.phone,
+      address: customer.address,
+      cityCode: customer.cityCode,
+      email: customer.email,
+      customerType: customer.customerType,
+      status: customer.status,
+      taxId: customer.taxId,
+      contactPerson: customer.contactPerson,
+      portalUsername: username,
+      portalPasswordChangedByUser: false,
+    );
+    final targetActorKey = '${NexusRole.customer.shortLabel}:$lowerUser';
+    _pushTokens.removeWhere((_, entry) => entry.actorKey == targetActorKey);
+    return CustomerPortalLoginModel(
+      customerId: customer.id,
+      customerCode: customer.code,
+      username: username,
+      temporaryPassword: tempPassword,
+    );
+  }
+
+  static const Map<String, String> _asciiFoldMap = <String, String>{
+    'à': 'a', 'á': 'a', 'ạ': 'a', 'ả': 'a', 'ã': 'a',
+    'â': 'a', 'ầ': 'a', 'ấ': 'a', 'ậ': 'a', 'ẩ': 'a', 'ẫ': 'a',
+    'ă': 'a', 'ằ': 'a', 'ắ': 'a', 'ặ': 'a', 'ẳ': 'a', 'ẵ': 'a',
+    'ä': 'a', 'å': 'a',
+    'è': 'e', 'é': 'e', 'ẹ': 'e', 'ẻ': 'e', 'ẽ': 'e',
+    'ê': 'e', 'ề': 'e', 'ế': 'e', 'ệ': 'e', 'ể': 'e', 'ễ': 'e',
+    'ë': 'e',
+    'ì': 'i', 'í': 'i', 'ị': 'i', 'ỉ': 'i', 'ĩ': 'i', 'î': 'i', 'ï': 'i',
+    'ò': 'o', 'ó': 'o', 'ọ': 'o', 'ỏ': 'o', 'õ': 'o',
+    'ô': 'o', 'ồ': 'o', 'ố': 'o', 'ộ': 'o', 'ổ': 'o', 'ỗ': 'o',
+    'ơ': 'o', 'ờ': 'o', 'ớ': 'o', 'ợ': 'o', 'ở': 'o', 'ỡ': 'o',
+    'ö': 'o', 'ø': 'o',
+    'ù': 'u', 'ú': 'u', 'ụ': 'u', 'ủ': 'u', 'ũ': 'u',
+    'ư': 'u', 'ừ': 'u', 'ứ': 'u', 'ự': 'u', 'ử': 'u', 'ữ': 'u',
+    'û': 'u', 'ü': 'u',
+    'ỳ': 'y', 'ý': 'y', 'ỵ': 'y', 'ỷ': 'y', 'ỹ': 'y', 'ÿ': 'y',
+    'đ': 'd', 'ñ': 'n', 'ç': 'c',
+  };
+
+  bool _isReservedCustomerUsername(String value) =>
+      RegExp(r'^cus-[0-9]+$', caseSensitive: false).hasMatch(value.trim());
+
+  bool _isUsernameTaken(String candidate) {
+    final lower = candidate.toLowerCase();
+    return _employees.any((e) => e.username.toLowerCase() == lower) ||
+        _customers.any(
+          (c) => c.portalUsername?.trim().toLowerCase() == lower,
+        ) ||
+        _portalPasswords.containsKey(lower);
+  }
+
+  String _extractPhoneLastDigits(String phone, int count) {
+    final digits = phone.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) return '0000';
+    return digits.length >= count
+        ? digits.substring(digits.length - count)
+        : digits.padLeft(count, '0');
+  }
+
+  String _buildMockBaseUsername(String name, String phone) {
+    final lower = name.trim().toLowerCase();
+    final sb = StringBuffer();
+    var lastWasDot = true;
+    for (var i = 0; i < lower.length; i++) {
+      final ch = lower[i];
+      final folded = _asciiFoldMap[ch] ?? ch;
+      final code = folded.codeUnitAt(0);
+      final isAsciiAlphaNum =
+          (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+      if (isAsciiAlphaNum) {
+        sb.write(folded);
+        lastWasDot = false;
+      } else if (!lastWasDot) {
+        sb.write('.');
+        lastWasDot = true;
+      }
+    }
+    var slug = sb.toString().replaceAll(RegExp(r'^\.+|\.+$'), '');
+    if (slug.length < 3) {
+      final digits = _extractPhoneLastDigits(phone, 4);
+      slug = slug.isNotEmpty ? '$slug.$digits' : 'member.$digits';
+    }
+    if (_isReservedCustomerUsername(slug)) {
+      slug = 'member.$slug';
+    }
+    if (slug.length > 32) {
+      slug = slug.substring(0, 32).replaceAll(RegExp(r'\.+$'), '');
+    }
+    if (slug.length < 3) {
+      slug = 'member.${_extractPhoneLastDigits(phone, 4)}';
+    }
+    if (_isReservedCustomerUsername(slug)) {
+      slug = 'u.$slug';
+    }
+    return slug;
+  }
+
+  String _allocateMockPortalUsername(String name, String phone) {
+    final baseSlug = _buildMockBaseUsername(name, phone);
+    if (!_isUsernameTaken(baseSlug)) return baseSlug;
+    for (var attempt = 1; attempt <= 9; attempt++) {
+      final suffix = (attempt + 1).toString();
+      final maxPrefix = 40 - 1 - suffix.length;
+      final prefix = baseSlug.length > maxPrefix
+          ? baseSlug.substring(0, maxPrefix).replaceAll(RegExp(r'\.+$'), '')
+          : baseSlug;
+      final candidate = '${prefix.isEmpty ? 'member' : prefix}.$suffix';
+      if (!_isUsernameTaken(candidate)) return candidate;
+    }
+    const alphabet = 'abcdefghijkmnopqrstuvwxyz0123456789';
+    final suffix = List.generate(
+      6,
+      (_) => alphabet[_credentialRandom.nextInt(alphabet.length)],
+    ).join();
+    final maxPrefix = 40 - 1 - suffix.length;
+    final prefix = baseSlug.length > maxPrefix
+        ? baseSlug.substring(0, maxPrefix).replaceAll(RegExp(r'\.+$'), '')
+        : baseSlug;
+    return '${prefix.isEmpty ? 'member' : prefix}.$suffix';
+  }
+
+  String _generateMockTemporaryPassword({int length = 14}) {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnopqrstuvwxyz';
+    const digits = '23456789';
+    const symbols = '!@#\$%&*';
+    const all = '$upper$lower$digits$symbols';
+    final chars = <String>[
+      upper[_credentialRandom.nextInt(upper.length)],
+      lower[_credentialRandom.nextInt(lower.length)],
+      digits[_credentialRandom.nextInt(digits.length)],
+      symbols[_credentialRandom.nextInt(symbols.length)],
+      for (var i = 4; i < length; i++)
+        all[_credentialRandom.nextInt(all.length)],
+    ];
+    for (var i = chars.length - 1; i > 0; i--) {
+      final j = _credentialRandom.nextInt(i + 1);
+      final tmp = chars[i];
+      chars[i] = chars[j];
+      chars[j] = tmp;
+    }
+    return chars.join();
   }
 
   @override
@@ -2617,6 +3822,132 @@ class MockNexusRepository implements NexusRepository {
   }
 
   @override
+  Future<void> deletePendingRequest(int requestId) async {
+    final idx = _requests.indexWhere((r) => r.id == requestId);
+    if (idx >= 0) {
+      _requests.removeAt(idx);
+      return;
+    }
+    if (_orders.any((o) => o.requestId == requestId)) {
+      throw const NexusApiException(
+        409,
+        'Confirmed service requests cannot be deleted. Cancel the order instead.',
+      );
+    }
+    throw const NexusApiException(404, 'Service request not found.');
+  }
+
+  @override
+  Future<OrderModel> createWalkInOrder({
+    required int customerId,
+    required int planId,
+    required bool hasNexusLandline,
+    int connectionCount = 1,
+    int? requestedProductId,
+  }) async {
+    final customer = _customers.firstWhere(
+      (c) => c.id == customerId && c.status.toUpperCase() != 'SUSPENDED',
+      orElse: () =>
+          throw const NexusApiException(400, 'Select an active customer.'),
+    );
+    final plan = _plans.firstWhere(
+      (p) => p.id == planId && p.active,
+      orElse: () =>
+          throw const NexusApiException(400, 'Select an active service plan.'),
+    );
+    final count = connectionCount < 1 ? 1 : connectionCount;
+    EquipmentModel? prod;
+    if (requestedProductId != null) {
+      prod = _equipment
+          .where((e) => e.id == requestedProductId && e.active)
+          .firstOrNull;
+      if (prod == null) {
+        throw const NexusApiException(
+          400,
+          'Select an active equipment product.',
+        );
+      }
+      final committed = _committedQuantityForProduct(prod.id);
+      final available =
+          (prod.quantityInStock - committed).clamp(0, prod.quantityInStock);
+      if (available <= 0) {
+        throw NexusApiException(
+          409,
+          "'${prod.name}' is currently out of stock.",
+        );
+      }
+      if (available < count) {
+        throw NexusApiException(
+          409,
+          "Insufficient available stock for '${prod.name}' for $count line(s). Reduce the connection count or replenish stock.",
+        );
+      }
+    }
+
+    final reqId = ++_nextId;
+    final serial = (_orders.length + 20).toString().padLeft(10, '0');
+    final code = '${plan.type.code}$serial';
+    final discount = bulkDepositDiscountPercent(count);
+    final grossDep = plan.type.standardDeposit * count;
+    final reqDep = grossDep * (100 - discount) / 100.0;
+    final nowLabel = formatUtcLabel(DateTime.now().toUtc().toIso8601String());
+
+    final order = OrderModel(
+      code: code,
+      requestId: reqId,
+      status: 'Pending',
+      customerName: customer.name,
+      customerCode: customer.code,
+      customerPhone: customer.phone,
+      cityCode: customer.cityCode,
+      address: customer.address,
+      planName: plan.name,
+      type: plan.type,
+      connectionCount: count,
+      snapshotPrice: plan.price,
+      hasNexusLandline: plan.type == ServiceType.dialUp && hasNexusLandline,
+      createdAt: nowLabel,
+      depositStatus: reqDep == 0 ? 'Waived' : 'Uncollected',
+      depositCollected: 0,
+      depositRequired: reqDep,
+      bulkDiscountPercent: discount,
+      requestedProductId: prod?.id,
+      requestedProductName: prod?.name,
+      timeline: [
+        OrderTimelineEntry(
+          status: 'Pending',
+          at: nowLabel,
+          actor: _session.username ?? 'retail.demo',
+          note:
+              'Retail created and confirmed walk-in order. Awaiting initial security deposit submission.',
+        ),
+      ],
+    );
+    final wf = OrderWorkflowModel(
+      order: order,
+      depositRequired: reqDep,
+      depositCollected: 0,
+      depositRefunded: 0,
+      depositStatus: reqDep == 0 ? 'Waived' : 'Uncollected',
+      additionalChargeSubtotal: 0,
+      additionalChargeTax: 0,
+      additionalChargeTotal: 0,
+      additionalChargePaid: 0,
+      additionalChargeRefunded: 0,
+      additionalChargeRemaining: 0,
+      requestedProductId: prod?.id,
+      requestedProductName: prod?.name,
+      stagePayments: const [],
+      surveyReports: const [],
+      installationReports: const [],
+    );
+    _orders.insert(0, order);
+    _workflowOrders.insert(0, wf);
+    _syncDepositFromWorkflow(wf);
+    return order;
+  }
+
+  @override
   Future<List<OrderModel>> listOrders({String? code, String? status}) async {
     return _orders.where((o) {
       final q = code?.trim().toLowerCase() ?? '';
@@ -2687,12 +4018,78 @@ class MockNexusRepository implements NexusRepository {
           refundedAmount: d.refundedAmount,
           status: d.balanceHeld > 0 ? 'RefundPending' : 'Closed',
           lastUpdated: formatUtcLabel(DateTime.now().toUtc().toIso8601String()),
-          needsReconciliation: d.needsReconciliation,
           connectionStatus: d.connectionStatus,
+          transactions: d.transactions,
         );
       }
     }
     return updated;
+  }
+
+  @override
+  Future<OrderFeedbackItem> submitOrderFeedback(
+    String code, {
+    required int rating,
+    required String comment,
+  }) async {
+    if (rating < 1 || rating > 5) {
+      throw const NexusApiException(400, 'Rating must be between 1 and 5.');
+    }
+    final cleanComment = comment.trim();
+    if (cleanComment.isEmpty) {
+      throw const NexusApiException(400, 'Feedback comment is required.');
+    }
+    if (cleanComment.length > 600) {
+      throw const NexusApiException(
+        400,
+        'Feedback comment must be 600 characters or fewer.',
+      );
+    }
+    final normalizedCode = code.trim().toUpperCase();
+    final orderIdx = _orders.indexWhere(
+      (o) => o.code.toUpperCase() == normalizedCode,
+    );
+    if (orderIdx < 0) {
+      throw const NexusApiException(404, 'Order not found.');
+    }
+    final target = _orders[orderIdx];
+    if (target.status != 'Connected') {
+      throw const NexusApiException(
+        409,
+        'Feedback is available after the connection is active.',
+      );
+    }
+    final item = OrderFeedbackItem(
+      id: ++_nextId,
+      rating: rating,
+      comment: cleanComment,
+      createdAt: formatUtcLabel(DateTime.now().toUtc().toIso8601String()),
+    );
+    _feedbackByOrder[target.code] = [
+      ...(_feedbackByOrder[target.code] ?? const []),
+      item,
+    ];
+    _orders[orderIdx] = _copyOrder(
+      target,
+      hasFeedback: true,
+      feedbackRating: rating,
+      feedbackComment: cleanComment,
+    );
+    final wfIdx = _workflowOrders.indexWhere(
+      (w) => w.code.toUpperCase() == normalizedCode,
+    );
+    if (wfIdx >= 0) {
+      _workflowOrders[wfIdx] = _copyWorkflow(
+        _workflowOrders[wfIdx],
+        order: _copyOrder(
+          _workflowOrders[wfIdx].order,
+          hasFeedback: true,
+          feedbackRating: rating,
+          feedbackComment: cleanComment,
+        ),
+      );
+    }
+    return item;
   }
 
   @override
@@ -2716,6 +4113,7 @@ class MockNexusRepository implements NexusRepository {
       _applyPayment(
         accountId,
         amount: amount,
+        invoiceId: invoiceId,
         channel: 'RetailOutlet',
         actor: _session.username ?? 'retail.demo',
         note: note ?? 'Counter settlement',
@@ -2814,6 +4212,9 @@ class MockNexusRepository implements NexusRepository {
       dueAmount: total,
       status: 'Unpaid',
       billingPeriodEndIso: endIso,
+      localMinutes: localMinutes.round(),
+      stdMinutes: stdMinutes.round(),
+      mobileMinutes: (mobileMinutes ?? 0).round(),
     );
     final updated = BillingAccountModel(
       accountId: b.accountId,
@@ -2831,6 +4232,11 @@ class MockNexusRepository implements NexusRepository {
       currentDue: total,
       depositHeld: b.depositHeld,
       refundStatus: b.refundStatus,
+      refundAmount: b.refundAmount,
+      refundedAt: b.refundedAt,
+      localMinutes: localMinutes.round(),
+      stdMinutes: stdMinutes.round(),
+      mobileMinutes: (mobileMinutes ?? 0).round(),
       invoices: [inv, ...b.invoices],
       payments: b.payments,
       latestInvoiceId: inv.id,
@@ -2853,12 +4259,148 @@ class MockNexusRepository implements NexusRepository {
       _applyPayment(
         accountId,
         amount: amount,
+        invoiceId: invoiceId,
         channel: 'CityOffice',
         actor: _session.username ?? 'billing.demo',
         note: note ?? 'City office collection',
         method: method ?? 'Cash',
         reference: reference,
       );
+
+  @override
+  Future<BillingAccountModel> reversePayment(
+    int paymentId, {
+    required String reason,
+  }) async {
+    if (_session.isAuthenticated &&
+        _session.nexusRole != NexusRole.billing &&
+        _session.nexusRole != NexusRole.admin) {
+      throw const NexusApiException(
+        403,
+        'Only Billing or Admin staff can reverse a payment.',
+      );
+    }
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty) {
+      throw const NexusApiException(
+        400,
+        'Enter a reason for reversing this payment.',
+      );
+    }
+    var accountIdx = -1;
+    var paymentIdx = -1;
+    for (var i = 0; i < _billing.length; i++) {
+      final pIdx = _billing[i].payments.indexWhere((p) => p.id == paymentId);
+      if (pIdx >= 0) {
+        accountIdx = i;
+        paymentIdx = pIdx;
+        break;
+      }
+    }
+    if (accountIdx < 0 || paymentIdx < 0) {
+      throw const NexusApiException(404, 'Payment transaction not found.');
+    }
+    final b = _billing[accountIdx];
+    final payment = b.payments[paymentIdx];
+    if (payment.isReversed) {
+      throw const NexusApiException(
+        409,
+        'This payment has already been reversed.',
+      );
+    }
+    final invIdx = b.invoices.indexWhere(
+      (i) => i.invoiceNumber == payment.invoiceNumber,
+    );
+    if (invIdx < 0) {
+      throw const NexusApiException(404, 'Associated invoice not found.');
+    }
+    final inv = b.invoices[invIdx];
+    if (inv.status == 'RolledOver') {
+      throw const NexusApiException(
+        409,
+        'Cannot reverse a payment on a rolled-over invoice.',
+      );
+    }
+    if (b.latestInvoiceId == null || inv.id != b.latestInvoiceId) {
+      throw const NexusApiException(
+        409,
+        'Only payments on the latest active invoice can be reversed.',
+      );
+    }
+    final nextPaid = max(0.0, roundUsd(inv.paidAmount - payment.amount));
+    final nextDue = max(0.0, roundUsd(inv.totalAmount - nextPaid));
+    final nextStatus = nextDue <= 0.0 ? 'Paid' : 'Unpaid';
+    final updatedPayments = List<PaymentRecordModel>.of(b.payments);
+    updatedPayments[paymentIdx] = PaymentRecordModel(
+      id: payment.id,
+      receiptCode: payment.receiptCode,
+      invoiceNumber: payment.invoiceNumber,
+      amount: payment.amount,
+      paidAt: payment.paidAt,
+      channel: payment.channel,
+      actor: payment.actor,
+      note: payment.note,
+      method: payment.method,
+      reference: payment.reference,
+      isReversed: true,
+      reversalReason: cleanReason,
+    );
+    final updatedInvoices = List<InvoiceModel>.of(b.invoices);
+    updatedInvoices[invIdx] = InvoiceModel(
+      id: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      periodLabel: inv.periodLabel,
+      rentalAmount: inv.rentalAmount,
+      callUsageAmount: inv.callUsageAmount,
+      equipmentFee: inv.equipmentFee,
+      taxAmount: inv.taxAmount,
+      previousDueBalance: inv.previousDueBalance,
+      totalAmount: inv.totalAmount,
+      paidAmount: nextPaid,
+      dueAmount: nextDue,
+      status: nextStatus,
+      billingPeriodEndIso: inv.billingPeriodEndIso,
+      paidAt: nextDue > 0.0 ? null : inv.paidAt,
+      dueDate: inv.dueDate,
+      discountAmount: inv.discountAmount,
+      discountPercent: inv.discountPercent,
+      localMinutes: inv.localMinutes,
+      stdMinutes: inv.stdMinutes,
+      mobileMinutes: inv.mobileMinutes,
+    );
+    final updated = BillingAccountModel(
+      accountId: b.accountId,
+      orderCode: b.orderCode,
+      customerName: b.customerName,
+      customerCode: b.customerCode,
+      planName: b.planName,
+      type: b.type,
+      cityCode: b.cityCode,
+      connectionCount: b.connectionCount,
+      connectionStatus: b.connectionStatus,
+      invoiceStatus: nextStatus,
+      currentTotal: b.currentTotal,
+      currentPaid: nextPaid,
+      currentDue: nextDue,
+      depositHeld: b.depositHeld,
+      refundStatus: b.refundStatus,
+      refundAmount: b.refundAmount,
+      refundedAt: b.refundedAt,
+      localMinutes: b.localMinutes,
+      stdMinutes: b.stdMinutes,
+      mobileMinutes: b.mobileMinutes,
+      discountAmount: b.discountAmount,
+      discountPercent: b.discountPercent,
+      invoices: updatedInvoices,
+      payments: updatedPayments,
+      latestInvoiceId: b.latestInvoiceId,
+      latestInvoiceNumber: b.latestInvoiceNumber,
+      dueDate: b.dueDate,
+      paidAt: nextDue > 0.0 ? null : b.paidAt,
+    );
+    _billing[accountIdx] = updated;
+    return updated;
+  }
 
   @override
   Future<List<DepositLedgerModel>> listDeposits({String? query}) async {
@@ -2889,12 +4431,6 @@ class MockNexusRepository implements NexusRepository {
     final idx = _deposits.indexWhere((d) => d.orderCode == orderCode);
     if (idx < 0) throw const NexusApiException(404, 'Deposit record not found.');
     final d = _deposits[idx];
-    if (d.needsReconciliation) {
-      throw const NexusApiException(
-        409,
-        'Reconcile legacy deposit evidence before posting money.',
-      );
-    }
     if (d.orderStatus != 'Feasible') {
       throw const NexusApiException(
         409,
@@ -2910,6 +4446,20 @@ class MockNexusRepository implements NexusRepository {
     final nextCollected = roundUsd(d.collectedAmount + amount);
     final nextStatus =
         nextCollected >= d.requiredAmount ? 'Collected' : 'PartiallyCollected';
+    final nowLabel = formatUtcLabel(DateTime.now().toUtc().toIso8601String());
+    final tx = DepositTransactionModel(
+      id: ++_nextId,
+      operationId: operationId,
+      kind: 'Collection',
+      amount: roundUsd(amount),
+      reference: reference.trim(),
+      method: method.trim(),
+      actor: _session.username ?? 'billing.demo',
+      at: nowLabel,
+      note: note.trim(),
+      collectedAfter: nextCollected,
+      refundedAfter: d.refundedAmount,
+    );
     final updated = DepositLedgerModel(
       orderCode: d.orderCode,
       accountId: d.accountId,
@@ -2923,9 +4473,9 @@ class MockNexusRepository implements NexusRepository {
       collectedAmount: nextCollected,
       refundedAmount: d.refundedAmount,
       status: nextStatus,
-      lastUpdated: formatUtcLabel(DateTime.now().toUtc().toIso8601String()),
-      needsReconciliation: d.needsReconciliation,
+      lastUpdated: nowLabel,
       connectionStatus: d.connectionStatus,
+      transactions: [...d.transactions, tx],
     );
     _deposits[idx] = updated;
     return updated;
@@ -2943,12 +4493,6 @@ class MockNexusRepository implements NexusRepository {
     final idx = _deposits.indexWhere((d) => d.orderCode == orderCode);
     if (idx < 0) throw const NexusApiException(404, 'Deposit record not found.');
     final d = _deposits[idx];
-    if (d.needsReconciliation) {
-      throw const NexusApiException(
-        409,
-        'Reconcile legacy deposit evidence before posting money.',
-      );
-    }
     final isClosed = d.orderStatus == 'Cancelled' ||
         d.orderStatus == 'NotFeasible' ||
         d.connectionStatus == 'PermanentlyInactive';
@@ -2967,6 +4511,20 @@ class MockNexusRepository implements NexusRepository {
     final nextRefunded = roundUsd(d.refundedAmount + amount);
     final nextStatus =
         roundUsd(d.collectedAmount - nextRefunded) <= 0 ? 'Refunded' : 'RefundPending';
+    final nowLabel = formatUtcLabel(DateTime.now().toUtc().toIso8601String());
+    final tx = DepositTransactionModel(
+      id: ++_nextId,
+      operationId: operationId,
+      kind: 'Refund',
+      amount: roundUsd(amount),
+      reference: reference.trim(),
+      method: method.trim(),
+      actor: _session.username ?? 'billing.demo',
+      at: nowLabel,
+      note: note.trim(),
+      collectedAfter: d.collectedAmount,
+      refundedAfter: nextRefunded,
+    );
     final updated = DepositLedgerModel(
       orderCode: d.orderCode,
       accountId: d.accountId,
@@ -2980,15 +4538,15 @@ class MockNexusRepository implements NexusRepository {
       collectedAmount: d.collectedAmount,
       refundedAmount: nextRefunded,
       status: nextStatus,
-      lastUpdated: formatUtcLabel(DateTime.now().toUtc().toIso8601String()),
-      needsReconciliation: d.needsReconciliation,
+      lastUpdated: nowLabel,
       connectionStatus: d.connectionStatus,
+      transactions: [...d.transactions, tx],
     );
     _deposits[idx] = updated;
     return updated;
   }
 
-  // --- Admin Read-Only ---
+  // --- Admin & Plan Changes ---
 
   @override
   Future<List<StaffAccountModel>> listEmployees() async => List.of(_employees);
@@ -2999,6 +4557,181 @@ class MockNexusRepository implements NexusRepository {
     return _planChanges
         .where((p) => p.status.toLowerCase() == status.trim().toLowerCase())
         .toList();
+  }
+
+  @override
+  Future<PlanChangeRequestModel> approvePlanChange(
+    int requestId, {
+    String? reviewNote,
+  }) async {
+    if (_session.isAuthenticated &&
+        _session.nexusRole != NexusRole.admin &&
+        _session.nexusRole != NexusRole.techLead) {
+      throw const NexusApiException(
+        403,
+        'Only Admin or Tech-Lead can approve plan changes.',
+      );
+    }
+    final idx = _planChanges.indexWhere((p) => p.id == requestId);
+    if (idx < 0) {
+      throw const NexusApiException(404, 'Plan change request not found.');
+    }
+    final existing = _planChanges[idx];
+    if (existing.status != 'Pending') {
+      throw const NexusApiException(409, 'Request has already been reviewed.');
+    }
+    final connIdx = _connections.indexWhere(
+      (c) =>
+          (existing.connectionId != null && c.id == existing.connectionId) ||
+          c.accountId == existing.accountId,
+    );
+    if (connIdx < 0) {
+      throw const NexusApiException(404, 'Associated order not found.');
+    }
+    final conn = _connections[connIdx];
+    if (conn.status != 'Active') {
+      throw const NexusApiException(
+        409,
+        'Only active connections can approve plan changes.',
+      );
+    }
+    final targetPlan = _plans
+        .where(
+          (p) =>
+              (existing.targetPlanId != null && p.id == existing.targetPlanId) ||
+              p.name == existing.targetPlanName,
+        )
+        .firstOrNull;
+    if (targetPlan != null && !targetPlan.active) {
+      throw const NexusApiException(
+        409,
+        'Target plan is archived or inactive.',
+      );
+    }
+    if (targetPlan != null && targetPlan.type != conn.type) {
+      throw const NexusApiException(
+        400,
+        "Target plan must match the connection's service type.",
+      );
+    }
+    final nowLabel = formatUtcLabel(DateTime.now().toUtc().toIso8601String());
+    final reviewer = _employees
+        .where(
+          (e) =>
+              e.username.toLowerCase() ==
+              (_session.username ?? '').trim().toLowerCase(),
+        )
+        .firstOrNull;
+    final approved = PlanChangeRequestModel(
+      id: existing.id,
+      accountId: existing.accountId,
+      customerName: existing.customerName,
+      currentPlanName: existing.currentPlanName,
+      targetPlanName: targetPlan?.name ?? existing.targetPlanName,
+      type: existing.type,
+      requestedBy: existing.requestedBy,
+      requestedAt: existing.requestedAt,
+      status: 'Approved',
+      note: existing.note,
+      connectionId: existing.connectionId ?? conn.id,
+      currentPlanId: existing.currentPlanId,
+      currentPlanPrice: existing.currentPlanPrice,
+      targetPlanId: targetPlan?.id ?? existing.targetPlanId,
+      targetPlanPrice: targetPlan?.price ?? existing.targetPlanPrice,
+      requestedById: existing.requestedById,
+      reviewedById: reviewer?.id,
+      reviewedByName:
+          reviewer?.displayName ?? _session.displayName ?? _session.username,
+      reviewedAt: nowLabel,
+    );
+    _planChanges[idx] = approved;
+    final nextPlanName = targetPlan?.name ?? existing.targetPlanName;
+    _connections[connIdx] = ConnectionModel(
+      id: conn.id,
+      accountId: conn.accountId,
+      orderCode: conn.orderCode,
+      customerName: conn.customerName,
+      customerPhone: conn.customerPhone,
+      cityCode: conn.cityCode,
+      planName: nextPlanName,
+      type: conn.type,
+      status: conn.status,
+      activatedAt: conn.activatedAt,
+      equipmentName: conn.equipmentName,
+      connectionCount: conn.connectionCount,
+      depositHeld: conn.depositHeld,
+      refundStatus: conn.refundStatus,
+      suspendReason: conn.suspendReason,
+      suspendedAt: conn.suspendedAt,
+      terminatedAt: conn.terminatedAt,
+      isOverdue: conn.isOverdue,
+      overdueAmount: conn.overdueAmount,
+    );
+    return approved;
+  }
+
+  @override
+  Future<PlanChangeRequestModel> rejectPlanChange(
+    int requestId, {
+    String? reviewNote,
+  }) async {
+    if (_session.isAuthenticated &&
+        _session.nexusRole != NexusRole.admin &&
+        _session.nexusRole != NexusRole.techLead) {
+      throw const NexusApiException(
+        403,
+        'Only Admin or Tech-Lead can reject plan changes.',
+      );
+    }
+    final idx = _planChanges.indexWhere((p) => p.id == requestId);
+    if (idx < 0) {
+      throw const NexusApiException(404, 'Plan change request not found.');
+    }
+    final existing = _planChanges[idx];
+    if (existing.status != 'Pending') {
+      throw const NexusApiException(409, 'Request has already been reviewed.');
+    }
+    final trimmedNote = reviewNote?.trim();
+    if (trimmedNote != null && trimmedNote.length > 500) {
+      throw const NexusApiException(
+        400,
+        'Review note must not exceed 500 characters.',
+      );
+    }
+    final nowLabel = formatUtcLabel(DateTime.now().toUtc().toIso8601String());
+    final reviewer = _employees
+        .where(
+          (e) =>
+              e.username.toLowerCase() ==
+              (_session.username ?? '').trim().toLowerCase(),
+        )
+        .firstOrNull;
+    final rejected = PlanChangeRequestModel(
+      id: existing.id,
+      accountId: existing.accountId,
+      customerName: existing.customerName,
+      currentPlanName: existing.currentPlanName,
+      targetPlanName: existing.targetPlanName,
+      type: existing.type,
+      requestedBy: existing.requestedBy,
+      requestedAt: existing.requestedAt,
+      status: 'Rejected',
+      note: (trimmedNote != null && trimmedNote.isNotEmpty)
+          ? trimmedNote
+          : existing.note,
+      connectionId: existing.connectionId,
+      currentPlanId: existing.currentPlanId,
+      currentPlanPrice: existing.currentPlanPrice,
+      targetPlanId: existing.targetPlanId,
+      targetPlanPrice: existing.targetPlanPrice,
+      requestedById: existing.requestedById,
+      reviewedById: reviewer?.id,
+      reviewedByName:
+          reviewer?.displayName ?? _session.displayName ?? _session.username,
+      reviewedAt: nowLabel,
+    );
+    _planChanges[idx] = rejected;
+    return rejected;
   }
 
   // --- Helpers ---
@@ -3070,8 +4803,8 @@ class MockNexusRepository implements NexusRepository {
       refundedAmount: w.depositRefunded,
       status: nextStatus,
       lastUpdated: formatUtcLabel(DateTime.now().toUtc().toIso8601String()),
-      needsReconciliation: existing?.needsReconciliation ?? false,
       connectionStatus: nextConnStatus,
+      transactions: existing?.transactions ?? const [],
     );
     if (idx >= 0) {
       _deposits[idx] = entry;
@@ -3106,8 +4839,8 @@ class MockNexusRepository implements NexusRepository {
         refundedAmount: d.refundedAmount,
         status: nextStatus,
         lastUpdated: formatUtcLabel(DateTime.now().toUtc().toIso8601String()),
-        needsReconciliation: d.needsReconciliation,
         connectionStatus: c.status,
+        transactions: d.transactions,
       );
     }
   }
@@ -3142,6 +4875,8 @@ class MockNexusRepository implements NexusRepository {
         status: prev.status,
         taxId: taxId,
         contactPerson: contactPerson,
+        portalUsername: prev.portalUsername,
+        portalPasswordChangedByUser: prev.portalPasswordChangedByUser,
       );
     }
 
@@ -3221,11 +4956,19 @@ class MockNexusRepository implements NexusRepository {
           currentDue: b.currentDue,
           depositHeld: b.depositHeld,
           refundStatus: b.refundStatus,
+          refundAmount: b.refundAmount,
+          refundedAt: b.refundedAt,
+          localMinutes: b.localMinutes,
+          stdMinutes: b.stdMinutes,
+          mobileMinutes: b.mobileMinutes,
+          discountAmount: b.discountAmount,
+          discountPercent: b.discountPercent,
           invoices: b.invoices,
           payments: b.payments,
           latestInvoiceId: b.latestInvoiceId,
           latestInvoiceNumber: b.latestInvoiceNumber,
           dueDate: b.dueDate,
+          paidAt: b.paidAt,
         );
       }
     }
@@ -3282,8 +5025,8 @@ class MockNexusRepository implements NexusRepository {
           lastUpdated: d.lastUpdated,
           remainingToCollectOverride: d.remainingToCollectOverride,
           refundableAmountOverride: d.refundableAmountOverride,
-          needsReconciliation: d.needsReconciliation,
           connectionStatus: d.connectionStatus,
+          transactions: d.transactions,
         );
       }
     }
@@ -3308,6 +5051,8 @@ class MockNexusRepository implements NexusRepository {
           currentPlanPrice: p.currentPlanPrice,
           targetPlanId: p.targetPlanId,
           targetPlanPrice: p.targetPlanPrice,
+          requestedById: p.requestedById,
+          reviewedById: p.reviewedById,
           reviewedByName: p.reviewedByName,
           reviewedAt: p.reviewedAt,
         );
@@ -3326,9 +5071,12 @@ class MockNexusRepository implements NexusRepository {
     String? activatedAt,
     int? assignedProductId,
     String? assignedProductName,
+    int? feedbackRating,
+    String? feedbackComment,
     double? additionalChargeTotal,
     double? additionalChargePaid,
     bool? hasPendingStage2Payment,
+    bool? hasFeedback,
     OrderTimelineEntry? extraEvent,
   }) {
     return OrderModel(
@@ -3357,13 +5105,14 @@ class MockNexusRepository implements NexusRepository {
       activatedAt: activatedAt ?? prev.activatedAt,
       assignedProductId: assignedProductId ?? prev.assignedProductId,
       assignedProductName: assignedProductName ?? prev.assignedProductName,
-      feedbackRating: prev.feedbackRating,
-      feedbackComment: prev.feedbackComment,
+      feedbackRating: feedbackRating ?? prev.feedbackRating,
+      feedbackComment: feedbackComment ?? prev.feedbackComment,
       additionalChargeTotal:
           additionalChargeTotal ?? prev.additionalChargeTotal,
       additionalChargePaid: additionalChargePaid ?? prev.additionalChargePaid,
       hasPendingStage2Payment:
           hasPendingStage2Payment ?? prev.hasPendingStage2Payment,
+      hasFeedback: hasFeedback ?? prev.hasFeedback,
       requestedProductId: prev.requestedProductId,
       requestedProductName: prev.requestedProductName,
     );
@@ -3412,6 +5161,7 @@ class MockNexusRepository implements NexusRepository {
   Future<BillingAccountModel> _applyPayment(
     String accountId, {
     double? amount,
+    int? invoiceId,
     required String channel,
     required String actor,
     required String note,
@@ -3421,23 +5171,90 @@ class MockNexusRepository implements NexusRepository {
     final idx = _billing.indexWhere((b) => b.accountId == accountId);
     if (idx < 0) throw const NexusApiException(404, 'Billing account not found.');
     final b = _billing[idx];
-    final payAmount = roundUsd((amount ?? b.currentDue).clamp(0.0, b.currentDue));
+    if (b.invoiceStatus == 'NotBilled' || b.latestInvoiceId == null) {
+      throw const NexusApiException(
+        409,
+        'Create a billing record before recording payment.',
+      );
+    }
+    if (invoiceId != null && b.latestInvoiceId != invoiceId) {
+      throw const NexusApiException(
+        409,
+        'Only the current active invoice can be paid.',
+      );
+    }
+    if (b.invoiceStatus == 'Paid' || b.currentDue <= 0) {
+      throw const NexusApiException(
+        409,
+        'This invoice is already paid. Check payment history before recording another receipt.',
+      );
+    }
+    final targetDue = roundUsd(b.currentDue);
+    if (amount != null) {
+      final rounded = roundUsd(amount);
+      if (rounded <= 0) {
+        throw const NexusApiException(
+          400,
+          'Payment amount must be greater than zero.',
+        );
+      }
+      if (rounded < targetDue) {
+        throw const NexusApiException(
+          400,
+          'Invoices must be paid in full. Partial payments are not supported.',
+        );
+      }
+      if (rounded > targetDue) {
+        throw const NexusApiException(
+          409,
+          "Payment must match the invoice's full remaining balance. Refresh the invoice before recording the receipt.",
+        );
+      }
+    }
+    final payAmount = targetDue;
     final nextPaid = roundUsd(b.currentPaid + payAmount);
-    final nextDue = roundUsd((b.currentTotal - nextPaid).clamp(0.0, double.infinity));
-    final nextStatus = nextDue <= 0 ? 'Paid' : 'PartiallyPaid';
+    const nextDue = 0.0;
+    const nextStatus = 'Paid';
+    final paymentId = ++_nextId;
+    final nowPaidAt = formatUtcLabel(DateTime.now().toUtc().toIso8601String());
     final payment = PaymentRecordModel(
-      id: b.payments.length + 1,
-      receiptCode: 'PAY-${(b.payments.length + 1).toString().padLeft(10, '0')}',
+      id: paymentId,
+      receiptCode: 'PAY-${paymentId.toString().padLeft(10, '0')}',
       invoiceNumber: b.latestInvoiceNumber ??
           (b.invoices.isNotEmpty ? b.invoices.first.invoiceNumber : 'INV-CURRENT'),
       amount: payAmount,
-      paidAt: formatUtcLabel(DateTime.now().toUtc().toIso8601String()),
+      paidAt: nowPaidAt,
       channel: channel,
       actor: actor,
       note: note,
       method: method,
       reference: reference,
     );
+    final updatedInvoices = b.invoices.map((inv) {
+      if (inv.id != b.latestInvoiceId) return inv;
+      return InvoiceModel(
+        id: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        periodLabel: inv.periodLabel,
+        rentalAmount: inv.rentalAmount,
+        callUsageAmount: inv.callUsageAmount,
+        equipmentFee: inv.equipmentFee,
+        taxAmount: inv.taxAmount,
+        previousDueBalance: inv.previousDueBalance,
+        totalAmount: inv.totalAmount,
+        paidAmount: inv.totalAmount,
+        dueAmount: 0.0,
+        status: 'Paid',
+        billingPeriodEndIso: inv.billingPeriodEndIso,
+        paidAt: nowPaidAt,
+        dueDate: inv.dueDate,
+        discountAmount: inv.discountAmount,
+        discountPercent: inv.discountPercent,
+        localMinutes: inv.localMinutes,
+        stdMinutes: inv.stdMinutes,
+        mobileMinutes: inv.mobileMinutes,
+      );
+    }).toList();
     final updated = BillingAccountModel(
       accountId: b.accountId,
       orderCode: b.orderCode,
@@ -3454,11 +5271,19 @@ class MockNexusRepository implements NexusRepository {
       currentDue: nextDue,
       depositHeld: b.depositHeld,
       refundStatus: b.refundStatus,
-      invoices: b.invoices,
+      refundAmount: b.refundAmount,
+      refundedAt: b.refundedAt,
+      localMinutes: b.localMinutes,
+      stdMinutes: b.stdMinutes,
+      mobileMinutes: b.mobileMinutes,
+      discountAmount: b.discountAmount,
+      discountPercent: b.discountPercent,
+      invoices: updatedInvoices,
       payments: [payment, ...b.payments],
       latestInvoiceId: b.latestInvoiceId,
       latestInvoiceNumber: b.latestInvoiceNumber,
       dueDate: b.dueDate,
+      paidAt: nowPaidAt,
     );
     _billing[idx] = updated;
     return updated;

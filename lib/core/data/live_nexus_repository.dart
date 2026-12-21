@@ -55,47 +55,6 @@ class LiveNexusRepository implements NexusRepository {
   }
 
   @override
-  Future<SessionState> registerCustomer({
-    required String name,
-    required String phone,
-    required String address,
-    required String cityCode,
-    required String username,
-    required String password,
-    String? email,
-    String? contactPerson,
-    String? taxId,
-    String? customerType,
-  }) async {
-    await client.postJson(
-      '/register',
-      data: {
-        'name': name.trim(),
-        'phone': phone.trim(),
-        'address': address.trim(),
-        'cityCode': cityCode.trim(),
-        'username': username.trim(),
-        'password': password,
-        if (email != null && email.trim().isNotEmpty) 'email': email.trim(),
-        if (contactPerson != null && contactPerson.trim().isNotEmpty)
-          'contactPerson': contactPerson.trim(),
-        if (taxId != null && taxId.trim().isNotEmpty) 'taxId': taxId.trim(),
-        if (customerType != null && customerType.trim().isNotEmpty)
-          'customerType': customerType.trim(),
-      },
-    );
-    client.clearCsrfToken();
-    final session = await fetchSession();
-    if (!session.isAuthenticated) {
-      throw const NexusApiException(
-        401,
-        'Sign-in succeeded on server, but the session cookie was not persisted. Check HTTP cookie settings.',
-      );
-    }
-    return session;
-  }
-
-  @override
   Future<SessionState> logout() async {
     try {
       await client.postJson('/logout');
@@ -106,6 +65,41 @@ class LiveNexusRepository implements NexusRepository {
       client.clearCsrfToken();
     }
     return SessionState.anonymous;
+  }
+
+  // --- Staff Self-Service Profile & Password ---
+
+  @override
+  Future<StaffProfileModel> getStaffProfile() async {
+    final raw = await client.getJson('/me');
+    return StaffProfileModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<StaffProfileModel> updateStaffProfile({
+    required String displayName,
+  }) async {
+    final raw = await client.putJson(
+      '/me',
+      data: {'displayName': displayName.trim()},
+    );
+    return StaffProfileModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<void> changeStaffPassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    await client.postJson(
+      '/me/password',
+      data: {
+        'currentPassword': currentPassword,
+        'newPassword': newPassword,
+      },
+    );
+    client.advanceSessionEpoch();
+    client.clearCsrfToken();
   }
 
   // --- Public (Zero-PII) ---
@@ -126,19 +120,6 @@ class LiveNexusRepository implements NexusRepository {
   Future<List<PublicEquipmentModel>> listPublicEquipment() async {
     final raw = await client.getJson('/public/equipment');
     return _asList(raw).map(PublicEquipmentModel.fromJson).toList();
-  }
-
-  @override
-  Future<PublicTrackResult> trackOrder(String code) async {
-    final raw = await client.getJson('/public/track/order/${_seg(code)}');
-    return PublicTrackResult.fromJson(_asMap(raw));
-  }
-
-  @override
-  Future<PublicTrackResult> trackAccount(String accountId) async {
-    final raw =
-        await client.getJson('/public/track/account/${_seg(accountId)}');
-    return PublicTrackResult.fromJson(_asMap(raw));
   }
 
   // --- Authenticated Catalog ---
@@ -207,34 +188,19 @@ class LiveNexusRepository implements NexusRepository {
   }
 
   @override
-  Future<List<ServiceRequestModel>> listCustomerRequests() async {
-    final raw = await client.getJson('/customer/requests');
-    return _asList(raw).map(NexusJsonMappers.serviceRequestFromJson).toList();
-  }
-
-  @override
-  Future<ServiceRequestModel> createCustomerRequest({
-    required int planId,
-    required bool hasNexusLandline,
-    int connectionCount = 1,
-    String? address,
-    String? cityCode,
-    int? requestedProductId,
+  Future<void> changeCustomerPassword({
+    required String currentPassword,
+    required String newPassword,
   }) async {
-    final raw = await client.postJson(
-      '/customer/requests',
+    await client.postJson(
+      '/customer/password',
       data: {
-        'planId': planId,
-        'hasNexusLandline': hasNexusLandline,
-        'connectionCount': connectionCount,
-        if (address != null && address.trim().isNotEmpty)
-          'address': address.trim(),
-        if (cityCode != null && cityCode.trim().isNotEmpty)
-          'cityCode': cityCode.trim(),
-        'requestedProductId': ?requestedProductId,
+        'currentPassword': currentPassword,
+        'newPassword': newPassword,
       },
     );
-    return NexusJsonMappers.serviceRequestFromJson(_asMap(raw));
+    client.advanceSessionEpoch();
+    client.clearCsrfToken();
   }
 
   @override
@@ -305,23 +271,35 @@ class LiveNexusRepository implements NexusRepository {
   }
 
   @override
-  Future<BillingAccountModel> payCustomerInvoice(
+  Future<PayPalOrderModel> createPayPalOrder(
     String accountId, {
     int? invoiceId,
-    double? amount,
-    String? note,
-    String? operationId,
+    int? returnPort,
   }) async {
     final raw = await client.postJson(
-      '/customer/billing/${_seg(accountId)}/payments',
+      '/customer/billing/${_seg(accountId)}/paypal/orders',
+      loopbackPort: returnPort,
+      receiveTimeout: const Duration(seconds: 65),
+      data: invoiceId != null ? {'invoiceId': invoiceId} : null,
+    );
+    return PayPalOrderModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<PayPalCaptureModel> capturePayPalOrder(
+    String accountId, {
+    required String payPalOrderId,
+    int? invoiceId,
+  }) async {
+    final raw = await client.postJson(
+      '/customer/billing/${_seg(accountId)}/paypal/capture',
+      receiveTimeout: const Duration(seconds: 90),
       data: {
+        'payPalOrderId': payPalOrderId.trim(),
         'invoiceId': ?invoiceId,
-        'amount': ?amount,
-        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
-        'operationId': operationId ?? generateOperationId('CUSTPAY'),
       },
     );
-    return NexusJsonMappers.billingAccountFromJson(_asMap(raw));
+    return PayPalCaptureModel.fromJson(_asMap(raw));
   }
 
   @override
@@ -661,6 +639,8 @@ class LiveNexusRepository implements NexusRepository {
     String? serviceType,
     String? cityCode,
     bool overdueOnly = false,
+    String? fromDate,
+    String? toDate,
   }) async {
     final trimmedQ = query?.trim();
     final boundedQ = (trimmedQ == null || trimmedQ.isEmpty)
@@ -672,6 +652,8 @@ class LiveNexusRepository implements NexusRepository {
             trimmedStatus.toUpperCase() == 'ALL')
         ? null
         : trimmedStatus;
+    final trimmedFrom = fromDate?.trim();
+    final trimmedTo = toDate?.trim();
     final raw = await client.getJson(
       '/connections',
       queryParameters: {
@@ -680,6 +662,9 @@ class LiveNexusRepository implements NexusRepository {
         'serviceType': serviceType,
         'cityCode': cityCode,
         if (overdueOnly) 'overdueOnly': true,
+        if (trimmedFrom != null && trimmedFrom.isNotEmpty)
+          'fromDate': trimmedFrom,
+        if (trimmedTo != null && trimmedTo.isNotEmpty) 'toDate': trimmedTo,
         'pageSize': 500,
       },
     );
@@ -720,6 +705,72 @@ class LiveNexusRepository implements NexusRepository {
     return NexusJsonMappers.connectionFromJson(_asMap(raw));
   }
 
+  // --- Connection Lifecycle Change Requests ---
+
+  @override
+  Future<List<ConnectionLifecycleRequestModel>> listLifecycleRequests({
+    String? status,
+    String? action,
+    int? connectionId,
+  }) async {
+    final raw = await client.getJson(
+      '/lifecycle-requests',
+      queryParameters: {
+        'status': status,
+        'action': action,
+        'connectionId': connectionId,
+      },
+    );
+    return _asList(raw)
+        .map(ConnectionLifecycleRequestModel.fromJson)
+        .toList();
+  }
+
+  @override
+  Future<ConnectionLifecycleRequestModel> submitLifecycleRequest({
+    required int connectionId,
+    required String action,
+    String? reason,
+  }) async {
+    final raw = await client.postJson(
+      '/lifecycle-requests',
+      data: {
+        'connectionId': connectionId,
+        'action': action.trim(),
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      },
+    );
+    return ConnectionLifecycleRequestModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<ConnectionLifecycleRequestModel> approveLifecycleRequest(
+    int id, {
+    String? note,
+  }) async {
+    final raw = await client.postJson(
+      '/lifecycle-requests/$id/approve',
+      data: (note != null && note.trim().isNotEmpty)
+          ? {'note': note.trim()}
+          : null,
+    );
+    return ConnectionLifecycleRequestModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<ConnectionLifecycleRequestModel> rejectLifecycleRequest(
+    int id, {
+    String? note,
+  }) async {
+    final raw = await client.postJson(
+      '/lifecycle-requests/$id/reject',
+      data: (note != null && note.trim().isNotEmpty)
+          ? {'note': note.trim()}
+          : null,
+    );
+    return ConnectionLifecycleRequestModel.fromJson(_asMap(raw));
+  }
+
   // --- Retail ---
 
   @override
@@ -742,6 +793,7 @@ class LiveNexusRepository implements NexusRepository {
     String? contactPerson,
     String? customerType,
     String? status,
+    bool createPortalLogin = false,
   }) async {
     final raw = await client.postJson(
       '/customers',
@@ -757,6 +809,7 @@ class LiveNexusRepository implements NexusRepository {
         if (customerType != null && customerType.trim().isNotEmpty)
           'customerType': customerType.trim(),
         if (status != null && status.trim().isNotEmpty) 'status': status.trim(),
+        'createPortalLogin': createPortalLogin,
       },
     );
     return NexusJsonMappers.customerFromJson(_asMap(raw));
@@ -797,6 +850,24 @@ class LiveNexusRepository implements NexusRepository {
   }
 
   @override
+  Future<CustomerPortalLoginModel> provisionCustomerPortalLogin(
+    int customerId,
+  ) async {
+    final raw = await client.postJson('/customers/$customerId/portal-login');
+    return CustomerPortalLoginModel.fromJson(_asMap(raw));
+  }
+
+  @override
+  Future<CustomerPortalLoginModel> resetCustomerPortalPassword(
+    int customerId,
+  ) async {
+    final raw = await client.postJson(
+      '/customers/$customerId/portal-login/reset-password',
+    );
+    return CustomerPortalLoginModel.fromJson(_asMap(raw));
+  }
+
+  @override
   Future<List<ServiceRequestModel>> listPendingRequests() async {
     final raw = await client.getJson('/requests');
     return _asList(raw).map(NexusJsonMappers.serviceRequestFromJson).toList();
@@ -830,6 +901,32 @@ class LiveNexusRepository implements NexusRepository {
   }
 
   @override
+  Future<void> deletePendingRequest(int requestId) async {
+    await client.deleteJson('/requests/$requestId');
+  }
+
+  @override
+  Future<OrderModel> createWalkInOrder({
+    required int customerId,
+    required int planId,
+    required bool hasNexusLandline,
+    int connectionCount = 1,
+    int? requestedProductId,
+  }) async {
+    final raw = await client.postJson(
+      '/orders',
+      data: {
+        'customerId': customerId,
+        'planId': planId,
+        'hasNexusLandline': hasNexusLandline,
+        'connectionCount': connectionCount,
+        'requestedProductId': ?requestedProductId,
+      },
+    );
+    return NexusJsonMappers.orderFromJson(_asMap(raw));
+  }
+
+  @override
   Future<List<OrderModel>> listOrders({String? code, String? status}) async {
     final raw = await client.getJson(
       '/orders/search',
@@ -855,6 +952,22 @@ class LiveNexusRepository implements NexusRepository {
       data: {'reason': reason.trim()},
     );
     return NexusJsonMappers.orderFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<OrderFeedbackItem> submitOrderFeedback(
+    String code, {
+    required int rating,
+    required String comment,
+  }) async {
+    final raw = await client.postJson(
+      '/orders/${_seg(code)}/feedback',
+      data: {
+        'rating': rating,
+        'comment': comment.trim(),
+      },
+    );
+    return OrderFeedbackItem.fromJson(_asMap(raw));
   }
 
   @override
@@ -988,6 +1101,18 @@ class LiveNexusRepository implements NexusRepository {
   }
 
   @override
+  Future<BillingAccountModel> reversePayment(
+    int paymentId, {
+    required String reason,
+  }) async {
+    final raw = await client.postJson(
+      '/billing/payments/$paymentId/reverse',
+      data: {'reason': reason.trim()},
+    );
+    return NexusJsonMappers.billingAccountFromJson(_asMap(raw));
+  }
+
+  @override
   Future<List<DepositLedgerModel>> listDeposits({String? query}) async {
     final raw = await client.getJson(
       '/deposits',
@@ -1040,7 +1165,7 @@ class LiveNexusRepository implements NexusRepository {
     return NexusJsonMappers.depositFromJson(_asMap(raw));
   }
 
-  // --- Admin Read-Only ---
+  // --- Admin & Plan Changes ---
 
   @override
   Future<List<StaffAccountModel>> listEmployees() async {
@@ -1055,6 +1180,34 @@ class LiveNexusRepository implements NexusRepository {
       queryParameters: {'status': status},
     );
     return _asList(raw).map(NexusJsonMappers.planChangeFromJson).toList();
+  }
+
+  @override
+  Future<PlanChangeRequestModel> approvePlanChange(
+    int requestId, {
+    String? reviewNote,
+  }) async {
+    final raw = await client.postJson(
+      '/plan-changes/$requestId/approve',
+      data: (reviewNote != null && reviewNote.trim().isNotEmpty)
+          ? {'note': reviewNote.trim()}
+          : null,
+    );
+    return NexusJsonMappers.planChangeFromJson(_asMap(raw));
+  }
+
+  @override
+  Future<PlanChangeRequestModel> rejectPlanChange(
+    int requestId, {
+    String? reviewNote,
+  }) async {
+    final raw = await client.postJson(
+      '/plan-changes/$requestId/reject',
+      data: (reviewNote != null && reviewNote.trim().isNotEmpty)
+          ? {'note': reviewNote.trim()}
+          : null,
+    );
+    return NexusJsonMappers.planChangeFromJson(_asMap(raw));
   }
 
   // --- Role Notifications & Live SSE ---

@@ -78,6 +78,14 @@ Mặc định app trỏ về `http://127.0.0.1:5168` (`kDefaultApiBaseUrl` trong
 
 ---
 
+### Thanh toán PayPal Sandbox trên Android
+
+- Cấu hình PayPal Sandbox ở API. Sau khi cập nhật ứng dụng, chạy `flutter pub get` và **Stop → Run** trong Android Studio để nạp plugin mở trình duyệt và khai báo Android mới.
+- Đăng nhập Customer, chọn **Bills → Pay with PayPal → Continue to PayPal**. Dùng tài khoản người mua Sandbox để xác nhận toàn bộ dư nợ.
+- Chọn **Return to Nexus** trong trình duyệt. Nếu điện thoại vẫn ở trình duyệt, chuyển lại Nexus thủ công và chọn **Check payment** khi đã duyệt. Chỉ coi giao dịch hoàn tất khi thấy biên nhận hoặc lịch sử thanh toán đã cập nhật.
+- Nếu mạng gián đoạn, mở lại hóa đơn và chọn **Retry Confirmation**. App dùng lại mã đơn đã lưu. Nếu API trả `503` khi tạo đơn, hóa đơn vẫn chưa thanh toán.
+- App gửi `Origin` dạng `http://127.0.0.1:<cổng tạm>` khi tạo đơn. API dùng địa chỉ này để chuyển trình duyệt về điện thoại. Cổng tạm chỉ lắng nghe trên điện thoại trong lúc checkout. Chỉ cần chuyển tiếp cổng API khi chạy qua USB.
+
 ## 3. Tài khoản Demo (Đăng nhập 1 chạm)
 
 Trong màn hình **Sign In** (bấm biểu tượng tài khoản góc trên phải ở màn Home), app tích hợp sẵn **6 chip đăng nhập nhanh** (mật khẩu chung: `Nexus-Demo-2026!`):

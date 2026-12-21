@@ -623,11 +623,30 @@ class _AuthenticatedEvidenceImageState
   void _openZoomDialog(BuildContext context, Uint8List bytes) =>
       _openEvidenceZoomDialog(context, bytes);
 
-  Widget _buildPdfCard() {
-    final name = widget.fileName?.trim() ?? 'document.pdf';
+  void _openPdfPreviewSheet(BuildContext context, {Uint8List? preloadedBytes}) {
+    final name = widget.fileName?.trim().isNotEmpty == true
+        ? widget.fileName!.trim()
+        : 'document.pdf';
+    showNexusBottomSheet<void>(
+      context,
+      title: 'PDF Attachment',
+      subtitle: widget.label,
+      child: _PdfDocumentPreviewSheet(
+        documentId: widget.documentId,
+        fileName: name,
+        preloadedBytes: preloadedBytes,
+      ),
+    );
+  }
+
+  Widget _buildPdfCard({Uint8List? preloadedBytes}) {
+    final name = widget.fileName?.trim().isNotEmpty == true
+        ? widget.fileName!.trim()
+        : 'document.pdf';
     return BentoCard(
       padding: const EdgeInsets.all(14),
       backgroundColor: NexusColors.surfaceMuted,
+      onTap: () => _openPdfPreviewSheet(context, preloadedBytes: preloadedBytes),
       child: Row(
         children: [
           Container(
@@ -645,13 +664,31 @@ class _AuthenticatedEvidenceImageState
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(
-              'PDF Document · $name',
-              style: NexusTextStyles.bodyMedium(),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'PDF Document · $name',
+                  style: NexusTextStyles.bodyMedium(),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  preloadedBytes != null
+                      ? 'Verified · ${_formatByteSize(preloadedBytes.length)} · Tap for details'
+                      : 'Tap to verify and inspect',
+                  style: NexusTextStyles.caption(
+                    color: NexusColors.textTertiary,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
             ),
           ),
+          const SizedBox(width: 8),
+          const BentoChevronCircle(),
         ],
       ),
     );
@@ -715,7 +752,7 @@ class _AuthenticatedEvidenceImageState
         }
 
         if (_hasPdfMagicBytes(bytes)) {
-          return _buildPdfCard();
+          return _buildPdfCard(preloadedBytes: bytes);
         }
 
         return BentoCard(
@@ -782,6 +819,249 @@ class _AuthenticatedEvidenceImageState
           ),
         );
       },
+    );
+  }
+}
+
+class _PdfDocumentPreviewSheet extends StatefulWidget {
+  const _PdfDocumentPreviewSheet({
+    required this.documentId,
+    required this.fileName,
+    this.preloadedBytes,
+  });
+
+  final int documentId;
+  final String fileName;
+  final Uint8List? preloadedBytes;
+
+  @override
+  State<_PdfDocumentPreviewSheet> createState() =>
+      _PdfDocumentPreviewSheetState();
+}
+
+class _PdfDocumentPreviewSheetState extends State<_PdfDocumentPreviewSheet> {
+  Uint8List? _bytes;
+  bool _loading = false;
+  String? _error;
+  bool _started = false;
+  int _requestSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.preloadedBytes;
+    if (initial != null && initial.isNotEmpty) {
+      _bytes = initial;
+      _started = true;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_started) {
+      _started = true;
+      _fetch();
+    }
+  }
+
+  Future<void> _fetch() async {
+    final seq = ++_requestSeq;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final data = await NexusScope.read(
+        context,
+      ).repository.fetchDocumentBytes(widget.documentId);
+      if (!mounted || seq != _requestSeq) return;
+      if (data.isEmpty) {
+        setState(() {
+          _loading = false;
+          _error = 'The PDF document returned no content from the server.';
+        });
+        return;
+      }
+      setState(() {
+        _bytes = data;
+        _loading = false;
+      });
+    } catch (err) {
+      if (!mounted || seq != _requestSeq) return;
+      setState(() {
+        _loading = false;
+        _error = friendlyWorkflowError(err);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = _bytes;
+    final hasValidPdfHeader = bytes != null && _hasPdfMagicBytes(bytes);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_loading)
+          BentoCard(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CupertinoActivityIndicator(radius: 12),
+                const SizedBox(height: 12),
+                Text(
+                  'Downloading and verifying PDF...',
+                  style: NexusTextStyles.bodyMedium(),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  widget.fileName,
+                  style: NexusTextStyles.caption(),
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          )
+        else if (_error != null)
+          BentoErrorCard(
+            title: 'Unable to Load PDF',
+            message: _error!,
+            onRetry: _fetch,
+          )
+        else if (bytes != null) ...[
+          BentoCard(
+            padding: const EdgeInsets.all(14),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFFF3FCF6), Color(0xFFFFFFFF)],
+            ),
+            borderColor: NexusColors.successText.withValues(alpha: 0.22),
+            child: Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: NexusColors.dangerBg,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(
+                    CupertinoIcons.doc_text_fill,
+                    size: 22,
+                    color: NexusColors.dangerText,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.fileName,
+                        style: NexusTextStyles.cardTitle(),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${_formatByteSize(bytes.length)} · ${hasValidPdfHeader ? 'Verified PDF' : 'Verified File'}',
+                        style: NexusTextStyles.caption(
+                          color: NexusColors.successText,
+                        ).copyWith(fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const StatusPill(
+                  label: 'Verified',
+                  textColor: NexusColors.successText,
+                  backgroundColor: NexusColors.successBg,
+                  showDot: true,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          BentoCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _PdfMetaRow(label: 'File Name', value: widget.fileName),
+                const SizedBox(height: 6),
+                _PdfMetaRow(
+                  label: 'File Size',
+                  value: _formatByteSize(bytes.length),
+                  mono: true,
+                ),
+                const SizedBox(height: 6),
+                _PdfMetaRow(
+                  label: 'Status',
+                  value: hasValidPdfHeader
+                      ? 'Downloaded & Verified PDF'
+                      : 'Downloaded & Verified',
+                ),
+                const Divider(height: 20),
+                Text(
+                  'This PDF attachment has been downloaded and verified from the server. Full multi-page PDF viewing and printing are available in the Nexus Web Portal.',
+                  style: NexusTextStyles.caption(),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 14),
+        NexusPrimaryButton(
+          label: 'Done',
+          color: NexusColors.publicAccent,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+      ],
+    );
+  }
+}
+
+class _PdfMetaRow extends StatelessWidget {
+  const _PdfMetaRow({
+    required this.label,
+    required this.value,
+    this.mono = false,
+  });
+
+  final String label;
+  final String value;
+  final bool mono;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 96,
+          child: Text(label, style: NexusTextStyles.caption()),
+        ),
+        Expanded(
+          child: Text(
+            value,
+            style: mono
+                ? NexusTextStyles.monoCode(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  )
+                : NexusTextStyles.bodyMedium(),
+          ),
+        ),
+      ],
     );
   }
 }

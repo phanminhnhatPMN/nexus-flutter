@@ -13,7 +13,7 @@ import 'package:app_nexus_service/core/widgets/nexus_sheet_helpers.dart';
 import 'package:app_nexus_service/core/widgets/page_header.dart';
 import 'package:app_nexus_service/core/widgets/status_pill.dart';
 
-/// Admin Executive Read-Only Dashboard with 2x2 Bento KPI grid & low stock alerts.
+/// Admin Executive Dashboard with 2x2 Bento KPI grid & low stock alerts.
 class AdminOverviewScreen extends StatefulWidget {
   const AdminOverviewScreen({super.key});
 
@@ -417,7 +417,7 @@ class _AdminOverviewScreenState extends State<AdminOverviewScreen> {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          '$pendingPlanChanges pending · Manage approvals in Web Portal',
+                          '$pendingPlanChanges pending · Tap to review',
                           style: NexusTextStyles.caption(),
                         ),
                       ],
